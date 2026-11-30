@@ -3,6 +3,13 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <io.h>  // _open/_read/_lseeki64 (no openat/pread in MSYS2).
+#include <windows.h>  // GetFileAttributes: the O_NOFOLLOW reparse check.
+#endif
 #include <algorithm>
 #include <array>
 #include <memory>
@@ -17,9 +24,23 @@ struct files::request {
     bool finished = false;
     ~request() { if (fd >= 0) ::close(fd); }
 };
+#if defined(_WIN32)
+files::files(const std::string& root) : root_path_(root) {
+    // No directory descriptors on Windows: the root stays a validated
+    // path instead of the POSIX O_DIRECTORY directory fd. The REPARSE_
+    // POINT check refuses a symlinked/junctioned root just like POSIX
+    // O_NOFOLLOW refuses to follow one.
+    const DWORD attributes = ::GetFileAttributesA(root_path_.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)
+            || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        throw std::runtime_error("interop root unavailable");
+    }
+}
+#else
 files::files(const std::string& root) : root_(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) {
     if (root_ < 0) throw std::runtime_error("interop root unavailable");
 }
+#endif
 files::~files() { if (root_ >= 0) ::close(root_); }
 void files::receive(hd::quic_stream_state& stream, hd::quic_flow_control& flow) {
     auto& owned = requests_[stream.id()];
@@ -43,7 +64,19 @@ void files::receive(hd::quic_stream_state& stream, hd::quic_flow_control& flow) 
     if (end + 2 != r.line.size() || !r.line.starts_with("GET /")) throw std::runtime_error("malformed interop GET");
     const auto name = r.line.substr(5, end - 5);
     if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\\0", 0, 3) != std::string::npos) throw std::runtime_error("unsafe interop path");
+#if defined(_WIN32)
+    // The O_NOFOLLOW analog: refuse reparse points instead of following
+    // them (best-effort, not atomic like POSIX O_NOFOLLOW; the name was
+    // already validated against separators and dot entries above).
+    const std::string full = root_path_ + '/' + name;
+    const DWORD attributes = ::GetFileAttributesA(full.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        throw std::runtime_error("interop file unavailable");
+    }
+    const auto fd = ::_open(full.c_str(), _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+#else
     const auto fd = ::openat(root_, name.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+#endif
     struct stat info{};
     if (fd < 0) throw std::runtime_error("interop file unavailable");
     if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 || info.st_size > 16 * 1024 * 1024) {
@@ -65,7 +98,22 @@ void files::pump(hd::quic_flow_control& flow, hd::quic_recovery& recovery) {
         if (!allowance) continue;
         std::array<std::byte, 8192> bytes{};
         const auto count = allowance.bytes;
+#if defined(_WIN32)
+        // pread(2) emulation: the fixture pumps requests sequentially on
+        // one thread, so the lseek-restore dance cannot interleave with
+        // another reader of the same descriptor.
+        const __int64 restored = ::_lseeki64(r.fd, 0, SEEK_CUR);
+        if (::_lseeki64(r.fd, static_cast<__int64>(r.offset), SEEK_SET) < 0) {
+            throw std::runtime_error("interop file changed or read failed");
+        }
+        const int seen = count ? ::_read(r.fd, bytes.data(), static_cast<unsigned>(count)) : 0;
+        ::_lseeki64(r.fd, restored, SEEK_SET);
+        if (seen < 0 || static_cast<std::uint64_t>(seen) != count) {
+            throw std::runtime_error("interop file changed or read failed");
+        }
+#else
         if (count && pread(r.fd, bytes.data(), count, r.offset) != static_cast<ssize_t>(count)) throw std::runtime_error("interop file changed or read failed");
+#endif
         const bool fin = r.offset + count == r.size;
         auto retained = recovery.retain_stream({id, r.offset, std::span(bytes).first(count), fin});
         if (!retained) {

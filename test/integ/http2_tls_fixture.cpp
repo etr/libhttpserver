@@ -3,10 +3,14 @@
      Copyright (C) 2011-2026 Sebastiano Merlino
      SPDX-License-Identifier: LGPL-2.1-or-later
 */
+#if defined(_WIN32)
+#include <ws2tcpip.h>  // socklen_t and the INADDR_LOOPBACK spelling.
+#else
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
+#endif
 #include <unistd.h>
 #include <algorithm>
 #include <array>
@@ -40,7 +44,7 @@ struct lifetime {
     ~lifetime() { if (token.stop_requested()) ++counts.cancelled; }
 };
 struct connection {
-    int fd;
+    hd::pollsys::native_socket_t fd;
     counters& counts;
     h::resume_signal& hold;
     h::resume_signal& upload;
@@ -56,7 +60,7 @@ struct connection {
     std::size_t sent = 0, total = 0, magic = 24;
     bool connected = false, terminal = false;
     clock_type::time_point deadline = clock_type::now() + std::chrono::seconds(15);
-    connection(int socket, hd::tls_credentials_selection selection, counters& c, h::resume_signal& a, h::resume_signal& b,
+    connection(hd::pollsys::native_socket_t socket, hd::tls_credentials_selection selection, counters& c, h::resume_signal& a, h::resume_signal& b,
                const std::string& profile, h::server::resource_budget enclosing, bool probe)
         : fd(socket), counts(c), hold(a), upload(b), tls(std::move(selection), true) {
         if (probe) deadline = clock_type::now() + std::chrono::seconds(60);
@@ -138,7 +142,7 @@ struct connection {
         hd::pollsys::fill_peer(address, peer);
         engine = std::make_unique<hd::http2_request_engine>(budget, routes, executor, limits, dispatch, 1, peer);
     }
-    ~connection() { engine.reset(); executor.run_pending(); close(fd); }
+    ~connection() { engine.reset(); executor.run_pending(); hd::pollsys::close_socket(fd); }
     void observe(std::span<const std::uint8_t> bytes) {
         auto skip = std::min(magic, bytes.size()); magic -= skip; bytes = bytes.subspan(skip);
         inspect.insert(inspect.end(), bytes.begin(), bytes.end());
@@ -155,13 +159,14 @@ struct connection {
     bool step(std::int16_t events) {
         if (clock_type::now() > deadline || total > 8 * 1024 * 1024) return false;
         std::array<std::byte, 16384> buffer{};
-        if (events & POLLIN) {
-            auto n = recv(fd, buffer.data(), std::min(buffer.size(), tls.input_capacity()), 0);
-            if (n == 0) return false;
-            if (n > 0) {
-                total += n;
-                if (!tls.feed(std::span(buffer).first(n))) return false;
-            } else if (errno != EAGAIN && errno != EINTR) {
+        if (events & hd::pollsys::k_readable) {
+            const auto got = hd::pollsys::read_some(fd, buffer.data(),
+                std::min(buffer.size(), tls.input_capacity()));
+            if (got.status == hd::pollsys::sys_status::closed_reset) return false;
+            if (got.status == hd::pollsys::sys_status::ok) {
+                total += got.transferred;
+                if (!tls.feed(std::span(buffer).first(got.transferred))) return false;
+            } else if (got.status != hd::pollsys::sys_status::would_block) {
                 return false;
             }
         }
@@ -213,10 +218,11 @@ struct connection {
                 }
             }
             if (sent < ciphertext.size()) {
-                auto n = send(fd, ciphertext.data() + sent, ciphertext.size() - sent, 0);
-                if (n > 0) {
-                    sent += n; total += n; progress = true;
-                } else if (n < 0 && errno != EAGAIN && errno != EINTR) {
+                const auto put = hd::pollsys::write_some(fd, ciphertext.data() + sent,
+                                                         ciphertext.size() - sent);
+                if (put.status == hd::pollsys::sys_status::ok) {
+                    sent += put.transferred; total += put.transferred; progress = true;
+                } else if (put.status != hd::pollsys::sys_status::would_block) {
                     return false;
                 }
             }
@@ -228,18 +234,29 @@ struct connection {
 }  // namespace
 int main(int argc, char** argv) {
     try {
+#if !defined(_WIN32)
         signal(SIGPIPE, SIG_IGN);
+#endif
+#if defined(_WIN32)
+        // Pinned for the process lifetime like the wake-source and listener
+        // references (io_poll_sys.hpp refcount note); process exit reclaims it.
+        if (!hd::pollsys::ensure_winsock()) throw std::runtime_error("winsock startup");
+#endif
         const bool probe = argc == 2 && std::string_view(argv[1]) == "--resource-probe";
         std::string profile;
         if (argc == 3 && std::string_view(argv[1]) == "--behavior-profile") profile = argv[2];
         else if (argc != 1 && !probe) throw std::runtime_error("usage: http2_tls_fixture [--behavior-profile profile]");
         hd::tls_credentials_registry registry;
         if (!registry.replace(tls_test::credentials()).ok()) throw std::runtime_error("TLS credentials");
-        int listener = socket(AF_INET, SOCK_STREAM, 0);
+        hd::pollsys::native_socket_t listener = ::socket(AF_INET, SOCK_STREAM, 0);
         sockaddr_in address{}; address.sin_family = AF_INET; address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        if (listener < 0 || bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) || listen(listener, 64)) throw std::runtime_error("loopback listen");
+        if (listener == hd::pollsys::k_invalid_socket || bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)) || listen(listener, 64)) throw std::runtime_error("loopback listen");
         socklen_t length = sizeof(address); getsockname(listener, reinterpret_cast<sockaddr*>(&address), &length);
+#if defined(_WIN32)
+        hd::pollsys::set_nonblocking(listener, true);
+#else
         fcntl(listener, F_SETFL, O_NONBLOCK); fcntl(STDIN_FILENO, F_SETFL, O_NONBLOCK);
+#endif
         std::cout << "READY " << ntohs(address.sin_port) << std::endl;
         auto enclosing = h2test::budget();
         counters counts; h::resume_signal hold, upload;
@@ -248,10 +265,25 @@ int main(int argc, char** argv) {
         const auto deadline = clock_type::now() + std::chrono::minutes(15);
         bool running = true;
         while (running && clock_type::now() < deadline && accepted < 1024) {
-            std::vector<pollfd> polls{{listener, POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
-            for (auto& peer : peers) polls.push_back({peer->fd, static_cast<std::int16_t>(POLLIN | (peer->sent < peer->ciphertext.size() ? POLLOUT : 0)), 0});
-            if (poll(polls.data(), polls.size(), 20) < 0 && errno != EINTR) throw std::runtime_error("poll");
-            if (polls[1].revents & POLLIN) {
+            std::vector<hd::pollsys::poll_slot> polls{{listener, hd::pollsys::k_readable, 0}};
+#if !defined(_WIN32)
+            // The stdin command channel is driven only by the POSIX parity
+            // lanes; on Windows the fixture builds but never serves commands.
+            polls.push_back({STDIN_FILENO, hd::pollsys::k_readable, 0});
+#endif
+            for (auto& peer : peers)
+                polls.push_back({peer->fd, static_cast<hd::pollsys::event_mask>(hd::pollsys::k_readable
+                                     | (peer->sent < peer->ciphertext.size() ? hd::pollsys::k_writable : 0)), 0});
+            const std::size_t peer_base = polls.size() - peers.size();
+            if (hd::pollsys::poll_call(polls.data(), polls.size(), 20) < 0) {
+#if defined(_WIN32)
+                if (::WSAGetLastError() != WSAEINTR) throw std::runtime_error("poll");
+#else
+                if (errno != EINTR) throw std::runtime_error("poll");
+#endif
+            }
+#if !defined(_WIN32)
+            if (polls[1].revents & hd::pollsys::k_readable) {
                 char input[1024]; auto n = read(STDIN_FILENO, input, sizeof(input));
                 if (n <= 0) running = false;
                 else commands.append(input, n);
@@ -280,19 +312,20 @@ int main(int argc, char** argv) {
                 }
                 if (commands.size() > 4096) throw std::runtime_error("command limit");
             }
-            if (polls[1].revents & POLLHUP) running = false;
+            if (polls[1].revents & hd::pollsys::k_poll_hangup) running = false;
+#endif
             for (std::size_t i = peers.size(); i > 0; --i) {
-                if (!peers[i - 1]->step(polls[i + 1].revents)) peers.erase(peers.begin() + i - 1);
+                if (!peers[i - 1]->step(polls[peer_base + i - 1].revents)) peers.erase(peers.begin() + i - 1);
             }
-            if ((polls[0].revents & POLLIN) && peers.size() < 16) {
-                int fd = accept(listener, nullptr, nullptr);
-                if (fd >= 0) {
-                    fcntl(fd, F_SETFL, O_NONBLOCK); ++accepted;
+            if ((polls[0].revents & hd::pollsys::k_readable) && peers.size() < 16) {
+                hd::pollsys::native_socket_t fd = hd::pollsys::k_invalid_socket;
+                if (hd::pollsys::accept_one(listener, &fd).status == hd::pollsys::sys_status::ok) {
+                    ++accepted;
                     peers.push_back(std::make_unique<connection>(fd, registry.acquire()->select_default(), counts, hold, upload, profile, enclosing, probe));
                 }
             }
         }
-        peers.clear(); close(listener);
+        peers.clear(); hd::pollsys::close_socket(listener);
         if (running) throw std::runtime_error("fixture bound exhausted");
         return 0;
     } catch (const std::exception& error) { std::cerr << error.what() << '\n'; return 1; }

@@ -31,6 +31,10 @@
 // after the payload).
 
 #include <unistd.h>
+#if defined(_WIN32)
+#include <fcntl.h>  // _O_BINARY for the _pipe(3) restoration branch.
+#include <io.h>  // _pipe/_write/_close/_fdopen (no POSIX ::pipe in MSYS2).
+#endif
 
 #include <atomic>
 #include <cerrno>
@@ -130,38 +134,60 @@ inline httpserver::owned_close_fn counting_close(
     };
 }
 
+// reason: MSYS2/mingw does not expose POSIX ::pipe(); the Windows CRT
+// equivalents from <io.h>/<fcntl.h> keep the same fd-pair shape in
+// binary mode (the restoration plan recorded in
+// test/PORTABILITY.md), so the parity /pipe route keeps its coverage
+// on every platform.
+#if defined(_WIN32)
+// The buffer must cover the whole payload: the constructor writes it
+// all before any reader exists, and a _pipe(3) write beyond the
+// buffer would block forever.
+inline int rig_pipe(int* fds, std::size_t payload) noexcept {
+    const unsigned int bytes = payload < 4096u
+        ? 4096u : static_cast<unsigned int>(payload) + 1u;
+    return ::_pipe(fds, bytes, _O_BINARY);
+}
+inline int rig_write(int fd, const char* buffer, std::size_t size) noexcept {
+    return ::_write(fd, buffer, static_cast<unsigned>(size));
+}
+inline int rig_close(int fd) noexcept { return ::_close(fd); }
+inline std::FILE* rig_fdopen(int fd) noexcept { return ::_fdopen(fd, "rb"); }
+#else
+inline int rig_pipe(int* fds, std::size_t) noexcept { return ::pipe(fds); }
+inline ssize_t rig_write(int fd, const char* buffer, std::size_t size) noexcept {
+    return ::write(fd, buffer, size);
+}
+inline int rig_close(int fd) noexcept { return ::close(fd); }
+inline std::FILE* rig_fdopen(int fd) noexcept { return ::fdopen(fd, "rb"); }
+#endif
+
 // A pre-filled pipe read end as a std::FILE* (pipe(2) + fdopen; the
 // write end closes immediately so the read end sees EOF right after
 // the payload). One-shot by construction: no seek position, no second
 // read of the same bytes.
-//
-// reason: MSYS2/mingw does not expose POSIX ::pipe() — Windows pipes
-// use _pipe()/CreatePipe() with different fd semantics. The
-// Linux/macOS CI matrix exercises this path; the Windows gap is
-// tracked in test/PORTABILITY.md.
-#ifndef _WIN32
 class filled_pipe {
  public:
     explicit filled_pipe(const std::string& payload) {
-        if (::pipe(fds_) != 0) {
+        if (rig_pipe(fds_, payload.size()) != 0) {
             throw std::runtime_error("task113: pipe failed");
         }
         std::size_t written = 0;
         while (written < payload.size()) {
-            const ssize_t n = ::write(fds_[1], payload.data() + written,
-                                      payload.size() - written);
+            const auto n = rig_write(fds_[1], payload.data() + written,
+                                     payload.size() - written);
             if (n <= 0) {
-                ::close(fds_[0]);
-                ::close(fds_[1]);
+                rig_close(fds_[0]);
+                rig_close(fds_[1]);
                 throw std::runtime_error("task113: pipe write failed");
             }
             written += static_cast<std::size_t>(n);
         }
-        ::close(fds_[1]);
+        rig_close(fds_[1]);
         fds_[1] = -1;
-        read_ = ::fdopen(fds_[0], "r");
+        read_ = rig_fdopen(fds_[0]);
         if (read_ == nullptr) {
-            ::close(fds_[0]);
+            rig_close(fds_[0]);
             throw std::runtime_error("task113: fdopen failed");
         }
         fds_[0] = -1;
@@ -187,7 +213,6 @@ class filled_pipe {
     int fds_[2] = {-1, -1};
     std::FILE* read_ = nullptr;
 };
-#endif  // !_WIN32
 
 }  // namespace httpserver_test
 
