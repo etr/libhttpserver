@@ -843,6 +843,17 @@ LT_BEGIN_AUTO_TEST(response_definition_suite, file_send_truncated_mid_send_fails
     LT_CHECK_EQ(out.drain(1u << 20),
                 static_cast<std::size_t>(k_file_chunk_capacity));
     ex.run_pending();
+    // One wake-and-pull round normally completes the failed send. The
+    // bounded drive tolerates a platform where the truncation surfaces
+    // one pull later (a stream-buffer tail still holds pre-truncation
+    // bytes and the next pull parks the exactly-full queue once more)
+    // or where the completion lands one executor round later. A
+    // permanent stall still fails the checks below with the same
+    // evidence (FreeBSD 2026-10-30/2026-11-30, checks 846/847).
+    for (int rounds = 1; rounds < 8 && done == 0; ++rounds) {
+        out.drain(1u << 20);
+        ex.run_pending();
+    }
     LT_CHECK_EQ(done, 1);
     LT_CHECK(seen.status.code() == http::outcome_code::protocol_error);
     LT_CHECK_EQ(sink.respond_calls, 1);

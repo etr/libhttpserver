@@ -166,6 +166,13 @@ inline std::FILE* rig_fdopen(int fd) noexcept { return ::fdopen(fd, "rb"); }
 // write end closes immediately so the read end sees EOF right after
 // the payload). One-shot by construction: no seek position, no second
 // read of the same bytes.
+//
+// The constructor writes the entire payload through a blocking fd
+// before any reader exists, so on POSIX the payload must fit the
+// kernel pipe capacity: keep it at or under 4 KiB (FreeBSD's default
+// capacity is 8 KiB; an 8192-byte payload blocked there forever twice).
+// The Windows branch sizes its own buffer to the payload and lifts
+// that bound.
 class filled_pipe {
  public:
     explicit filled_pipe(const std::string& payload) {
