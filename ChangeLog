@@ -1,4 +1,10 @@
 Version 3.0.0 - 2026-10-10
+	Link the QUIC interop provider test programs with a per-host
+		dynamic-loader flag: empty on Windows, -ldl elsewhere.
+	Bound the pre-filled pipe rig payload to the kernel pipe capacity
+		(4096 bytes) after an 8192-byte payload hung twice on
+		FreeBSD, and drive the truncated-file send test to
+		completion with a bounded wake-and-pull loop.
 	Poll the QUIC interop endpoint and UDP fixture through the shared
 		cross-platform host helper on Windows.
 	Open the QUIC interop test keylog with Windows-compatible flags
