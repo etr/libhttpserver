@@ -207,6 +207,25 @@ blocks.
   POSIX type to cast to), not a coverage loss for any production
   call site.
 
+### `response_source_rig.hpp` — `filled_pipe` payload bound (all platforms)
+
+- **Symptom**: the rig constructor writes the whole payload through a
+  blocking fd before any reader exists. An 8192-byte payload hung
+  FreeBSD acceptance runs twice (2026-10-30 and 2026-11-30,
+  `threaded_pipe_sends_single_winner`, killed at the 600s wrapper
+  bound); macOS (16 KiB) and Linux (64 KiB) pipe capacities masked it.
+- **Root cause**: POSIX kernel pipe capacities are fixed and small —
+  the supported floor is FreeBSD's 8 KiB default
+  (`kern.ipc.maxpipedata`). Unlike the Windows branch (which sizes its
+  own `_pipe` buffer to the payload), a POSIX rig cannot raise the
+  kernel capacity portably (`F_SETPIPE_SZ` is not available
+  everywhere).
+- **Repair in force**: every `filled_pipe` payload stays at or under
+  4096 bytes (documented on the class). Any future pipe-feeding test
+  must respect the same bound; payloads do not need to be large — the
+  pipe sources verify streaming and one-shot semantics, not
+  throughput.
+
 ## Adding a new entry
 
 1. Add a `// reason: <one-liner>` comment within the 5 lines immediately
