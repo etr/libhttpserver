@@ -187,6 +187,12 @@ For native Windows binaries, use the MinGW64 shell instead.
         ;;
 esac
 
+# Static OpenSSL on POSIX platforms requires the dynamic-loader library at
+# link time; Windows resolves its loader through the system runtime and
+# provides no libdl.
+AS_IF([test "x$is_windows" = xyes], [V3_TLS_DL_LIBS=""], [V3_TLS_DL_LIBS="-ldl"])
+AC_SUBST([V3_TLS_DL_LIBS])
+
 # Checks for header files.
 AC_CHECK_HEADER([stdint.h],[],[AC_MSG_ERROR("stdint.h not found")])
 AC_CHECK_HEADER([inttypes.h],[],[AC_MSG_ERROR("inttypes.h not found")])
