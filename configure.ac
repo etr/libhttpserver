@@ -193,6 +193,14 @@ esac
 AS_IF([test "x$is_windows" = xyes], [V3_TLS_DL_LIBS=""], [V3_TLS_DL_LIBS="-ldl"])
 AC_SUBST([V3_TLS_DL_LIBS])
 
+# Programs that link the raw static v3core archive bypass libtool's
+# dependency propagation, and the global LDFLAGS carrying NETWORK_LIBS
+# precede the objects on automake link lines, so the Windows network
+# libraries must ride the program LDADD explicitly, after the archive.
+# POSIX libc resolves socket symbols implicitly.
+AS_IF([test "x$is_windows" = xyes], [V3_NETWORK_LIBS="$NETWORK_LIBS"], [V3_NETWORK_LIBS=""])
+AC_SUBST([V3_NETWORK_LIBS])
+
 # Checks for header files.
 AC_CHECK_HEADER([stdint.h],[],[AC_MSG_ERROR("stdint.h not found")])
 AC_CHECK_HEADER([inttypes.h],[],[AC_MSG_ERROR("inttypes.h not found")])

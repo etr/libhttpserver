@@ -1321,7 +1321,7 @@ if NATIVE_V3_TLS
 check_PROGRAMS += quic_interop_tls
 quic_interop_tls_SOURCES = unit/quic_interop_tls_test.cpp support/http3_network_owner.cpp support/http3_network_lifecycle.cpp support/quic_interop_files.cpp
 quic_interop_tls_CPPFLAGS = $(http3_network_owner_CPPFLAGS)
-quic_interop_tls_LDADD = libquic_interop_provider.a $(top_builddir)/src/.libs/libhttpserver_v3core.a $(V3_TLS_LIBS) -lpthread $(V3_TLS_DL_LIBS)
+quic_interop_tls_LDADD = libquic_interop_provider.a $(top_builddir)/src/.libs/libhttpserver_v3core.a $(V3_TLS_LIBS) -lpthread $(V3_TLS_DL_LIBS) $(V3_NETWORK_LIBS)
 quic_interop_tls_LDFLAGS = $(tls_io_LDFLAGS)
 endif
 check_PROGRAMS += quic_interop_files
