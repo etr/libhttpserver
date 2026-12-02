@@ -1,4 +1,13 @@
 Version 3.0.0 - 2026-10-10
+	Rewrite the file-source test asset with checked direct syscalls
+		and a visible-size verification: a silently failed ofstream
+		open left the asset intact, so the truncated mid-send suites
+		legally succeeded on the original content (FreeBSD, three
+		runs) instead of proving the short-body protocol error.
+	Link the Windows network libraries into the raw static v3core
+		archive consumers: the QUIC interop programs bypass libtool
+		dependency propagation, so -lws2_32 -lmswsock -lbcrypt must
+		ride the LDADD after the archive on Windows.
 	Link the QUIC interop provider test programs with a per-host
 		dynamic-loader flag: empty on Windows, -ldl elsewhere.
 	Bound the pre-filled pipe rig payload to the kernel pipe capacity
