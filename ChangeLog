@@ -1,4 +1,21 @@
 Version 3.0.0 - 2026-10-10
+	Retain platform evidence bundles within a 16 GiB budget: the
+		FreeBSD acceptance tree (two -O0 -g lanes with llvm19 debug
+		info, 8.249 GB across 6,220 files) outgrew the 2026-10-15
+		8 GiB bound after passing every installed and native check,
+		and the single bound message named neither budget; the file
+		count stays bounded, the byte budget now documents the
+		measured producer, and each bound names itself and its value
+		when exceeded.
+	Retain installed-package inspector stdout by digest in the command
+		records: PE/COFF objdump -p and nm output reach tens of
+		megabytes per binary with -g debug sections, which inflated the
+		Windows installed receipts (audit.json 288-712 MB, suites.json
+		up to 341 MB) past the 64 MiB receipt bound at package
+		validation, the first lane to reach it; the resolved import
+		graphs and the verbatim archive member symbols keep the
+		evidence, so the duplicated raw stdout keeps only its digest
+		and byte count.
 	Bind native listeners with SO_EXCLUSIVEADDRUSE on Winsock instead
 		of SO_REUSEADDR, which on Windows forcibly shares a live
 		listener's port: the installed-consumer rollback scenarios

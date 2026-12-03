@@ -185,7 +185,10 @@ def platform_inspector(path):
     if platform.system() == 'Windows':
         if runtime(path) and windows_system(Path(path).name):
             return []
-        return [(name, resolve_pe(name)) for name in parse_pe(run(['objdump', '-p', path]))]
+        # PE/COFF inspector stdout reaches tens of megabytes per binary with
+        # -g debug sections; the resolved import table below retains the
+        # evidence gates need, so the command record keeps only its digest.
+        return [(name, resolve_pe(name)) for name in parse_pe(run(['objdump', '-p', path], retain_output=False))]
     if platform.system() == 'Darwin':
         names = parse_otool(run(['otool', '-L', path]), path)
         resolved = []
@@ -402,7 +405,10 @@ def audit(prefix, build, consumer, tls, mode, provider_prefix, compiler='c++'):
     violations += graph_violations(native, mode, tls, 'native', policy, provider_prefix)
     symbols = {}
     for artifact, surface in [(p, 'aggregate') for p in archives] + [(native_archive, 'native')]:
-        output = run(['nm', str(artifact)])
+        # The verbatim member symbols are retained in archive_symbols below;
+        # the command record keeps only its digest so the receipt respects
+        # the read_json size bound (COFF symbol tables are tens of MB).
+        output = run(['nm', str(artifact)], retain_output=False)
         if not output.strip():
             raise AuditError('empty archive inspection: ' + str(artifact))
         symbols[str(artifact)] = output

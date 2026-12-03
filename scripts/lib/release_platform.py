@@ -11,7 +11,13 @@ import release_artifact as identity
 
 PLATFORMS = ('FreeBSD', 'Darwin', 'Windows')
 MAX_FILES = 20000
-MAX_BYTES = 8 * 1024 * 1024 * 1024
+# The retained tree is the whole platform evidence directory plus the
+# selected tools and receipt-referenced files. Measured 2026-12-03
+# (run 47064150035): the FreeBSD tree alone is 8.249 GB (6,220 files, two
+# -O0 -g lanes with llvm19 debug info; 122-150 MB installed archives), and
+# the byte bound fired with only 2,793 files catalogued, while darwin
+# retained comfortably. Keep room above the largest observed producer.
+MAX_BYTES = 16 * 1024 * 1024 * 1024
 
 
 def read_document(path):
@@ -53,7 +59,8 @@ def retain(destination, platform, receipt, paths):
     for path in sorted(paths):
         logical = str(path)
         value = record(path); total += value['bytes']
-        require(len(catalog) < MAX_FILES and total <= MAX_BYTES, 'platform evidence exceeds bounds')
+        require(len(catalog) < MAX_FILES, 'platform evidence exceeds the file-count bound: ' + str(MAX_FILES))
+        require(total <= MAX_BYTES, 'platform evidence exceeds the byte bound: ' + str(total))
         name = 'bytes/' + value['sha256']
         target = destination / name
         if not target.exists(): shutil.copyfile(path, target)
