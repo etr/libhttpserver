@@ -1,4 +1,18 @@
 Version 3.0.0 - 2026-10-10
+	Bind native listeners with SO_EXCLUSIVEADDRUSE on Winsock instead
+		of SO_REUSEADDR, which on Windows forcibly shares a live
+		listener's port: the installed-consumer rollback scenarios
+		observed the obstacle bind succeed and the partial-bind
+		rollback contract fail ("partial H2 bind was retained"); the
+		exclusive option keeps the POSIX restart property (a closed
+		listening socket carries no TIME_WAIT) while refusing every
+		bind onto a live listener.
+	Enlarge the mid-send truncation fixture past any stdio readahead:
+		the reopen_file cursor's FILE* buffers st_blksize bytes ahead
+		(32 KiB on FreeBSD UFS), so a 40 KiB payload was fully staged
+		before the on-disk truncate and the send legally completed;
+		2 MiB owed after the parked chunk forces the shrink to
+		surface on every filesystem.
 	Rewrite the file-source test asset with checked direct syscalls
 		and a visible-size verification: a silently failed ofstream
 		open left the asset intact, so the truncated mid-send suites

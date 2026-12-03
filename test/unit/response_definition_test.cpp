@@ -810,10 +810,20 @@ LT_BEGIN_AUTO_TEST(response_definition_suite, file_send_short_of_declared_length
 LT_END_AUTO_TEST(file_send_short_of_declared_length_fails)
 
 // (S3.4b) The same diagnosis covers a file that shrinks MID-send:
-// after the send's own prepare, the read bound stays pinned, so the
-// next pull meets a clean EOF with bytes still owed.
+// after the send's own prepare, the read bound stays pinned, so a
+// later pull meets a clean EOF with bytes still owed. The payload must
+// dwarf any stdio FILE* readahead: the reopen_file cursor reads
+// through std::ifstream whose underlying FILE* buffers up to the
+// filesystem's st_blksize ahead of the pulled position (4 KiB on
+// Linux/macOS ext4/APFS, 32 KiB on FreeBSD UFS, up to 128 KiB on ZFS),
+// and bytes already staged in that user-space buffer legally survive
+// the on-disk truncation (FreeBSD 2026-12-02: both parked chunks drove
+// ~36.8 KiB of fread refills, the 32 KiB buffer covered the rest of a
+// 40 KiB payload, and the send completed as success — correct for what
+// pull_file observed). 2 MiB leaves ~2 MiB owed after the parked
+// chunk, past any plausible st_blksize, so the shrink must surface.
 LT_BEGIN_AUTO_TEST(response_definition_suite, file_send_truncated_mid_send_fails)
-    const std::string payload = repeating(40 * 1024);
+    const std::string payload = repeating(2 * 1024 * 1024);
     fake::temp_file asset(payload);
 
     response_definition def;
@@ -822,8 +832,9 @@ LT_BEGIN_AUTO_TEST(response_definition_suite, file_send_truncated_mid_send_fails
         def).ok());
 
     capturing_sink sink;
-    // Capacity fits the first 16 KiB chunk exactly: the second chunk
-    // parks, and the truncation lands between the send's pulls.
+    // Capacity fits the first 16 KiB chunk exactly: the send parks
+    // after one pull, and the truncation lands between the send's
+    // pulls.
     fake::scripted_body_sink out(k_file_chunk_capacity);
     exchange x(make_head(), &sink, 0, nullptr, &out);
     manual_executor ex;
@@ -843,14 +854,14 @@ LT_BEGIN_AUTO_TEST(response_definition_suite, file_send_truncated_mid_send_fails
     LT_CHECK_EQ(out.drain(1u << 20),
                 static_cast<std::size_t>(k_file_chunk_capacity));
     ex.run_pending();
-    // One wake-and-pull round normally completes the failed send. The
-    // bounded drive tolerates a platform where the truncation surfaces
-    // one pull later (a stream-buffer tail still holds pre-truncation
-    // bytes and the next pull parks the exactly-full queue once more)
-    // or where the completion lands one executor round later. A
-    // permanent stall still fails the checks below with the same
-    // evidence (FreeBSD 2026-10-30/2026-11-30, checks 846/847).
-    for (int rounds = 1; rounds < 8 && done == 0; ++rounds) {
+    // Each round drains one parked 16 KiB chunk and pulls the next: a
+    // platform whose stdio readahead staged pre-truncation bytes serves
+    // those pulls from the buffer, and the drive continues until a pull
+    // finally reaches the kernel past the shrunk file (128 pulls for
+    // this payload, plus slack). A permanent stall still fails the
+    // checks below with the same evidence (FreeBSD
+    // 2026-10-30/2026-11-30/2026-12-02).
+    for (int rounds = 1; rounds < 256 && done == 0; ++rounds) {
         out.drain(1u << 20);
         ex.run_pending();
     }

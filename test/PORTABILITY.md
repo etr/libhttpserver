@@ -226,6 +226,47 @@ blocks.
   pipe sources verify streaming and one-shot semantics, not
   throughput.
 
+### `response_definition_test.cpp` — mid-send truncation vs stdio readahead (all platforms)
+
+- **Symptom**: `file_send_truncated_mid_send_fails` passed on
+  Linux/macOS but completed as a legal success on FreeBSD
+  (2026-12-02: `done==1`, outcome okay, `end_calls()==1` after the
+  truncation).
+- **Root cause**: the reopen_file cursor reads through `std::ifstream`,
+  whose underlying `FILE*` buffers up to the filesystem's `st_blksize`
+  ahead of the pulled position (4 KiB on ext4/APFS, 32 KiB on FreeBSD
+  UFS, up to 128 KiB on ZFS). Bytes already staged in that user-space
+  buffer survive an on-disk `ftruncate` — `fread` keeps serving them
+  with no error and no EOF — so a 40 KiB payload whose both parked
+  chunks drove ~36.8 KiB of refills was fully covered by a 32 KiB
+  buffer. Production `pull_file` behaved correctly for what it
+  observed on every platform.
+- **Repair in force**: the payload is 2 MiB, leaving ~2 MiB owed after
+  the parked chunk — past any plausible `st_blksize` — and the
+  wake-and-pull drive bound is 256 rounds so buffered pulls drain
+  before the shrink must surface. Any future mid-send-mutation test of
+  a stream-buffered source must keep the bytes-owed-after-park larger
+  than the largest plausible stdio buffer.
+
+## Listener port ownership (`pollsys::open_listener`)
+
+`open_listener` sets the platform's port-ownership socket option
+before binding: `SO_REUSEADDR` on POSIX and `SO_EXCLUSIVEADDRUSE` on
+Winsock. On Winsock, `SO_REUSEADDR` means "forcibly bind a port another
+socket is actively serving" (Microsoft's socket-security guidance is
+that server applications must use `SO_EXCLUSIVEADDRUSE` instead): two
+listeners could silently share one port with nondeterministic
+connection delivery, and every same-address bind-conflict scenario —
+including the installed-consumer `rollback` one-shots that verify
+partial-bind rollback — would observe the second bind succeed
+(2026-12-02 mingw64/Windows acceptance failures,
+`partial H2 bind was retained`). The exclusive option preserves the
+restart property POSIX `SO_REUSEADDR` provides (a restarted server
+rebinds its port once the previous listening socket closed — a
+listening socket carries no TIME_WAIT of its own) while refusing every
+bind onto a live listener. `io_poll_sys_listener` pins both the option
+and the live-listener bind refusal on every platform.
+
 ## Adding a new entry
 
 1. Add a `// reason: <one-liner>` comment within the 5 lines immediately

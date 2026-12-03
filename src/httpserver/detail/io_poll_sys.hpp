@@ -254,8 +254,12 @@ bool bind_listener(native_socket_t socket,
 std::uint16_t bound_listener_port(native_socket_t socket);
 
 // A listening stream socket bound to @p address:@p port, left
-// nonblocking, with SO_REUSEADDR set (a restarted server rebinds its
-// configured port immediately). Address spellings per
+// nonblocking, with the platform's port-ownership option set
+// (SO_REUSEADDR on POSIX, SO_EXCLUSIVEADDRUSE on Winsock, where
+// SO_REUSEADDR would permit hijacking a live listener's port; a
+// restarted server still rebinds its configured port immediately --
+// the previous listening socket closed and carries no TIME_WAIT of
+// its own). Address spellings per
 // fill_listener_address; port 0 requests an ephemeral port and the
 // resolved host-order port is always reported through @p bound_port.
 // Any failure closes the handle and returns k_invalid_socket.
