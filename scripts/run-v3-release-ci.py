@@ -91,7 +91,15 @@ def platform_proof(args):
         origin['native'][mode] = dict(build=str(build), tests=tests)
         native = checks.automake_result(build, platform.system())
         result = checks.counts(result['tests'] + native['tests'], result['checks'] + native['checks'])
-    files = [p for p in args.output.rglob('*') if p.is_file() and '__pycache__' not in p.parts]
+    # Retain the verifiable evidence documents, not the multi-gigabyte -O0 -g
+    # build lanes: every catalog read in release_platform.py is a *.json
+    # receipt, a *.log/*.trs test record, or an explicitly referenced file
+    # (referenced_files below walks every receipt). Copying whole lanes (the
+    # 8.25 GB FreeBSD tree of run 47064150035) exhausted the runner disk
+    # again in run 47189408281 once retention, tar, trap copy and scp each
+    # duplicated it.
+    files = [p for p in args.output.rglob('*') if p.is_file()
+             and '__pycache__' not in p.parts and p.suffix in ('.json', '.log', '.trs')]
     # Preserve explicit tools/provider inputs referenced outside the platform tree.
     files += [args.provider_prefix / 'include/openssl/opensslv.h', args.archive]
     for receipt_path in package.rglob('*.json'):

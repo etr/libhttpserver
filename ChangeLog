@@ -1,5 +1,30 @@
 Version 3.0.0 - 2026-10-10
-	Retain platform evidence bundles within a 16 GiB budget: the
+	Split the websocket test rig's socket includes per platform: the
+		unconditional <sys/socket.h> in websocket_engine_helpers.hpp was
+		the native make-check tree's first Windows compile exposure once
+		the stage-18 receipt repairs let the acceptance lane reach it
+		(run 47189408281); the rig's only direct socket use is the
+		shared SO_SNDBUF shrink helper (Winsock takes char* option
+		values), and the upgrade test's single-syscall mirror writes
+		now route through pollsys::write_some like every other rig
+		consumer.
+	Retain only the verifiable platform evidence documents: the whole-
+		tree retention duplicated the two -O0 -g build lanes (8.249 GB
+		on FreeBSD) into the bundle, then again into the tarball, the
+		EXIT-trap copy and the recovery scp, exhausting the runner disk
+		after every installed and native check had passed (runs
+		47064150035, 47189408281); the retained set is now the *.json
+		receipts, *.log/*.trs test records, receipt-referenced files
+		and selected tools, with the byte budget sized to that shape
+		(4 GiB, ~4x the ~1 GiB it measures) so three producer bundles
+		also fit the shared gate runner.
+	Bind the acceptance failure-evidence transport to the same
+		documents: the FreeBSD EXIT trap and the recovery scp copied
+		whole trees (15.8 GB artifact on the disk-fatal run), and the
+		Windows/Darwin failure-evidence uploads took the whole platform
+		directory (4.6 and 8.9 GB); receipts, logs, test records and
+		the finished bundle tar travel, the build lanes and provider
+		sources stay on the failed runner.
 		FreeBSD acceptance tree (two -O0 -g lanes with llvm19 debug
 		info, 8.249 GB across 6,220 files) outgrew the 2026-10-15
 		8 GiB bound after passing every installed and native check,

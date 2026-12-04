@@ -19,7 +19,6 @@
      02110-1301 USA
 */
 
-#include <sys/socket.h>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -44,7 +43,7 @@ LT_END_SUITE(upgrade_transport_suite)
 LT_BEGIN_AUTO_TEST(upgrade_transport_suite, abandoned_session_during_stalled_101_still_has_deadline)
     rig r; std::string protocol(32768, 'p');
     int small = 1024;
-    LT_CHECK(::setsockopt(r.pair.local(), SOL_SOCKET, SO_SNDBUF, &small, sizeof small) == 0);
+    LT_CHECK(shrink_send_buffer(r.pair.local(), small));
     r.config.timeouts.handshake = 30ms; r.config.timeouts.write_idle = 10s;
     r.routes.route(h::http::method::known(h::http::method_id::get), "/", [&](h::exchange& x) -> h::task<void> {
         h::ws_upgrade_options options; options.subprotocols = {protocol};
@@ -80,7 +79,7 @@ LT_BEGIN_AUTO_TEST(upgrade_transport_suite, shutdown_wakes_receive_and_releases_
 LT_END_AUTO_TEST(shutdown_wakes_receive_and_releases_engine_without_cycle)
 LT_BEGIN_AUTO_TEST(upgrade_transport_suite, prior_http_and_complete_101_precede_frame_under_partial_writes)
     rig r; std::string protocol(32768, 'p'); int small = 1024;
-    LT_CHECK(::setsockopt(r.pair.local(), SOL_SOCKET, SO_SNDBUF, &small, sizeof small) == 0);
+    LT_CHECK(shrink_send_buffer(r.pair.local(), small));
     r.routes.route(h::http::method::known(h::http::method_id::get), "/before", [](h::exchange& x) -> h::task<void> {
         h::http::fields fields; fields.append("Content-Length", "3");
         x.start_response(h::http::status::from_code(200), fields);
@@ -153,12 +152,14 @@ LT_BEGIN_AUTO_TEST(upgrade_transport_suite, delayed_drain_and_requeue_notificati
         const auto admitted_deadline = h::detail::connection_engine_test_access::deadline(*r.engine);
         std::byte buffer[32]; const auto offered = driver->copy_output(buffer);
         // Mirror the writer's successful socket write, bookkeeping, then consume.
-        LT_CHECK_EQ(::send(r.pair.local(), buffer, 1, 0), 1);
+        const auto first_write = sys::write_some(r.pair.local(), buffer, 1);
+        LT_CHECK(first_write.status == sys::sys_status::ok && first_write.transferred == 1);
         h::detail::connection_engine_test_access::progress(*r.engine, true);
         LT_CHECK(driver->consume_output(1).ok());
         const auto partial_deadline = h::detail::connection_engine_test_access::deadline(*r.engine);
         LT_CHECK(partial_deadline && partial_deadline > admitted_deadline);
-        LT_CHECK_EQ(::send(r.pair.local(), buffer + 1, offered - 1, 0), static_cast<ssize_t>(offered - 1));
+        const auto rest_write = sys::write_some(r.pair.local(), buffer + 1, offered - 1);
+        LT_CHECK(rest_write.status == sys::sys_status::ok && rest_write.transferred == offered - 1);
         h::detail::connection_engine_test_access::progress(*r.engine, true);
         const auto written_deadline = h::detail::connection_engine_test_access::deadline(*r.engine);
 

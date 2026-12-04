@@ -296,6 +296,28 @@ class SelectedPlatformEnvironment(unittest.TestCase):
                     self.assertEqual(catalog.path(str(path)).read_bytes(), path.read_bytes())
                     self.assertEqual(catalog.path(str(path.resolve())).read_bytes(), path.read_bytes())
 
+    @unittest.skipIf(os.name == 'nt', 'retention fixture uses POSIX executable aliases')
+    def test_archive_retention_excludes_build_lane_intermediates(self):
+        # Runs 47064150035/47189408281 measured the whole-tree retention at
+        # 8.25 GB (two -O0 -g lanes) and it exhausted the runner disk; the
+        # retained set is the evidence documents, receipt-referenced files
+        # and selected tools only.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.native_checks(root, selected_tools=True, retain_tools=True)
+            sys.path.insert(0, str(ROOT / 'scripts/lib'))
+            from release_platform import Catalog
+            catalog = Catalog(root / 'output/bundle/FreeBSD')
+            for document in (root / 'output/commands.json', root / 'output/matrix/child.json'):
+                with self.subTest(document=document):
+                    self.assertTrue(catalog.path(str(document)).is_file())
+            for intermediate in (root / 'output/matrix/tls-no/build/test/native_linkage',
+                                 root / 'output/matrix/tls-no/build/test/Makefile'):
+                with self.subTest(intermediate=intermediate):
+                    self.assertTrue(intermediate.is_file())
+                    with self.assertRaisesRegex(ValueError, 'missing catalog entry'):
+                        catalog.path(str(intermediate))
+
     @unittest.skipIf(os.name == 'nt', 'FreeBSD audit fixtures require POSIX scripts and GNU make')
     def test_explicit_sdk_reaches_both_later_make_checks(self):
         for inherited in (None, '/unselected/sdk'):

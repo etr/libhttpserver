@@ -27,6 +27,14 @@
 #include <sys/user.h>
 #include <unistd.h>
 #elif defined(_WIN32)
+// Lean windows.h keeps the later websocket_engine_helpers.hpp Winsock include
+// conflict-free (io_poll_sys.hpp applies the same guard pair).
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <psapi.h>
 #else
@@ -79,8 +87,8 @@ std::size_t resident_bytes() {
 }
 void small_sockets(rig& r) {
     int small = 2048;
-    check(setsockopt(r.pair.local(), SOL_SOCKET, SO_SNDBUF, &small, sizeof small) == 0, "local send buffer");
-    check(setsockopt(r.pair.peer(), SOL_SOCKET, SO_SNDBUF, &small, sizeof small) == 0, "peer send buffer");
+    check(shrink_send_buffer(r.pair.local(), small), "local send buffer");
+    check(shrink_send_buffer(r.pair.peer(), small), "peer send buffer");
     r.config.body.max_staged_bytes = 1024;
     r.config.outbox.max_queue_bytes = 1024;
     r.config.timeouts.body_idle = 10s; r.config.timeouts.write_idle = 10s;
