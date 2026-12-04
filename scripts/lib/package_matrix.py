@@ -181,7 +181,11 @@ def suite_result(output, status):
 def check_linkage(graph, linkage, prefix):
     libraries = [Path(node['id']) for node in graph['nodes']
                  if re.match(r'libhttpserver(?:[.-])', Path(node['id']).name.lower())]
-    if linkage == 'shared' and (not libraries or any(not p.is_relative_to(prefix.resolve()) for p in libraries)):
+    # Both the node ids and the prefix arrive through the same provenance
+    # translation (a comparison-only namespace for foreign-platform paths), so
+    # containment is decided lexically; resolving the translated prefix would
+    # anchor it under the current drive on Windows and break every comparison.
+    if linkage == 'shared' and (not libraries or any(not p.is_relative_to(prefix) for p in libraries)):
         raise ValueError('shared integration did not resolve installed library')
     if linkage == 'static' and libraries:
         raise ValueError('static integration loaded a shared/import library')

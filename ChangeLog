@@ -1,4 +1,41 @@
 Version 3.0.0 - 2026-10-10
+	Port the first full Windows native make-check exposure (run
+		47289018867, 213/235) and the FreeBSD websocket e2e exposure
+		(232/235): the four operator-new-driven suites (hpack_primitives,
+		qpack_field_section, server_routes_families,
+		task_resume_signal_lifetime) link the raw v3core archive
+		statically because a Windows DLL binds its own allocations to the
+		runtime DLL and the executable's override never reaches them
+		(stage-5 linkage rule); io_operation's cross-thread drain is
+		bounded by wall clock and drains apply's posted resume after the
+		applier join (Win32 Sleep granularity); native_protocol_memory
+		re-saturates the outbox before asserting admission stopped
+		(Windows loopback absorbs more than the shrunken send buffers);
+		forms_multipart_files anchors its mkdtemp template at
+		temp_directory_path instead of the Windows-nonexistent /tmp;
+		the quic interop symlink fixtures skip with reason where
+		unprivileged symlink creation is refused.
+	Spawn the websocket e2e fixture through the real .libs binary with
+		the build's DLL directories on PATH on Windows (a native
+		CreateProcess cannot execute the libtool wrapper, so the fixture
+		died in the loader before READY), surface the fixture's exit
+		code and stderr when READY never arrives, and restart
+		connections the server closed before its handshake completed in
+		the churn loops (the deliberately short 100ms header deadline
+		expired once on the loaded FreeBSD VM); all documented in
+		test/PORTABILITY.md.
+	Port the eleven Windows script-test failures to their mechanisms:
+		unqualified bash resolves to the System32 WSL stub (three
+		runners), configure injects flags into CXX so the compile driver
+		is shlex-split, os.killpg is guarded where absent (both gate
+		runners), tar members parse as PurePosixPath so /outside stays
+		absolute on Windows, provenance linkage containment is lexical
+		over the translated namespace instead of resolving the virtual
+		prefix under the current drive, compile-artifact identity and
+		the SDK query selection compare normalized separator forms, the
+		cookie test fixture writes bytes instead of translated text,
+		and the Linux-only sampler and POSIX-script fixtures skip with
+		reason on Windows.
 	Split the websocket test rig's socket includes per platform: the
 		unconditional <sys/socket.h> in websocket_engine_helpers.hpp was
 		the native make-check tree's first Windows compile exposure once

@@ -248,6 +248,48 @@ blocks.
   a stream-buffered source must keep the bytes-owed-after-park larger
   than the largest plausible stdio buffer.
 
+### `native_websocket_client.py` — handshake churn vs the header deadline (all platforms)
+
+- **Symptom**: the raw handshake-split loop opens ~200 sequential
+  connections. On the loaded FreeBSD acceptance VM (2026-12-04, run
+  47289018867), one connection was closed by the server before any
+  response byte ("EOF before handshake") after the malformed-refusal
+  cases had passed.
+- **Root cause**: the fixture deliberately keeps
+  `options.timeouts().header` short (100 ms) to prove that deadline no
+  longer governs upgraded frames, and the deadline anchors at the
+  connection start (`connection_engine.cpp` watchdog planning). On a
+  slow loaded VM, a single accept-to-parse span of the churn loops can
+  legitimately expire before the 101 is written; the server then
+  closes gracefully and the client sees EOF. The server behaved to
+  its configuration; the churn volume is the exposure.
+- **Repair in force**: `attempted()` restarts a connection the server
+  closed before its handshake completed on a fresh connection, at most
+  4 attempts, and reports the restart count. A deterministic close
+  still fails the suite; everything after the 101 is never retried.
+  New per-connection churn loops should route through the same helper.
+
+### `native_websocket_client.py` — fixture spawn on Windows
+
+- **Symptom**: the e2e timed out waiting for the fixture's READY line
+  (2026-12-04, run 47289018867) while every automake-driven native
+  test passed: the fixture process produced no output and exited
+  silently.
+- **Root cause**: in this lane libtool builds the shared library, so
+  make-check programs normally run through the libtool wrapper script,
+  which puts the built DLL directories on PATH. The e2e client is the
+  only make-check consumer that spawns a built binary directly, and a
+  native Windows CreateProcess cannot execute the wrapper (a shell
+  script without an extension); the spawned real binary imports the
+  v3core DLL from `src/.libs`, which is not on PATH, and the Windows
+  loader terminates it before `main()`.
+- **Repair in force**: `launch()` resolves the real `.libs/<name>.exe`
+  on `os.name == 'nt'` and prepends `build/src/.libs` and
+  `build/test/.libs` to the child PATH; POSIX spawn is unchanged.
+  `start()` reports the fixture's exit code and captured stderr when
+  READY never arrives, so a future start-time death carries its own
+  evidence.
+
 ## Listener port ownership (`pollsys::open_listener`)
 
 `open_listener` sets the platform's port-ownership socket option

@@ -73,6 +73,7 @@ class FreeBSDToolchain(unittest.TestCase):
                 self.assertEqual((source / part / 'input').read_bytes(), b'x')
             self.assertFalse((source / 'clang').exists())
 
+    @unittest.skipIf(os.name == 'nt', 'the FreeBSD compiler wrapper and its fixture compiler are POSIX executable scripts')
     def test_compiler_wrapper_keeps_headers_and_runtime_through_clean_environment(self):
         selector = self.selector()
         with tempfile.TemporaryDirectory() as directory:

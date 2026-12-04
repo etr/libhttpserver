@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -90,7 +91,14 @@ class ArchiveContracts(unittest.TestCase):
         build = self.directory / 'build'; (build / 'test').mkdir(parents=True)
         program = build / 'test/probe'; program.write_text('#!/bin/sh\nexit 0\n'); program.chmod(0o755)
         runner = self.source / 'scripts/run-v3-http1-websocket-gates.sh'
-        argv = ['bash', str(runner), '--build-dir', str(build), '--tests', 'probe', '--compiler', sys.executable]
+        # CreateProcess searches System32 before PATH for an unqualified name;
+        # resolve through PATH like scripts/lib/release_ci.py does.
+        bash = 'bash'
+        if platform.system() == 'Windows':
+            found = shutil.which('bash', path=os.environ.get('PATH', ''))
+            if found:
+                bash = str(Path(found).resolve())
+        argv = [bash, str(runner), '--build-dir', str(build), '--tests', 'probe', '--compiler', sys.executable]
         with patch.dict(os.environ, {'V3_RELEASE_IDENTITY': str(self.path)}):
             result = subprocess.run(argv, capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, 0, result.stderr)

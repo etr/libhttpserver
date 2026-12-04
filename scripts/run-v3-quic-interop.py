@@ -280,11 +280,19 @@ def run_bounded(command, cwd, stdout, stderr, timeout):
         try:
             return process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(process.pid, signal.SIGTERM)
+            # os.killpg does not exist on Windows (no process groups); the
+            # direct child is all this runner spawns, so terminate/kill it.
+            if hasattr(os, 'killpg'):
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
             try:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
+                if hasattr(os, 'killpg'):
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
                 process.wait(timeout=10)
             raise RuntimeError("upstream runner deadline exceeded")
 

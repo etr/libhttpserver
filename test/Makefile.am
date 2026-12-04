@@ -468,6 +468,10 @@ forms_multipart_corpus_CPPFLAGS = $(AM_CPPFLAGS) -DPARITY_TRANSCRIPT_DIR='"$(top
 
 # Public headers are self-contained; compiled behavior uses normal library linkage.
 server_routes_families_SOURCES = unit/server_routes_families_test.cpp
+# The allocation probe is an executable operator-new override; a Windows DLL
+# binds its own allocations to the runtime DLL, so the counted code must be
+# linked statically (stage-5 linkage rule).
+server_routes_families_LDADD = $(top_builddir)/src/libhttpserver_v3core.la $(V3_NETWORK_LIBS)
 
 # TASK-118 step 2: the lifecycle hook vocabulary and bus (plan D4).
 # The bus storage lives in v3core (detail/server_hooks.cpp), so the
@@ -585,7 +589,10 @@ TESTS += integ/native_websocket_e2e.sh
 EXTRA_DIST += integ/native_websocket_e2e.sh
 
 task_resume_signal_lifetime_SOURCES = unit/task_resume_signal_lifetime_test.cpp
-task_resume_signal_lifetime_LDADD = $(top_builddir)/src/libhttpserver.la
+# The timeout-registration interleaving hook is an executable operator-new
+# override; a Windows DLL binds its own allocations to the runtime DLL, so the
+# owner must be linked statically (stage-5 linkage rule).
+task_resume_signal_lifetime_LDADD = $(top_builddir)/src/libhttpserver_v3core.la $(V3_NETWORK_LIBS)
 
 # Windows children bound DLL process-detach retirement; POSIX checks ordinary
 # explicit timer ownership without changing its process lifetime semantics.
@@ -905,7 +912,9 @@ EXTRA_DIST += data/tls_credentials/client-expired-key.pem data/tls_credentials/c
 
 check_PROGRAMS += hpack_primitives hpack_static_table hpack_corpus
 hpack_primitives_SOURCES = unit/hpack_primitives_test.cpp
-hpack_primitives_LDADD = $(top_builddir)/src/libhttpserver.la
+# Allocation observation requires the owner statically linked: a Windows DLL
+# binds its own operator new to the runtime DLL (stage-5 linkage rule).
+hpack_primitives_LDADD = $(top_builddir)/src/libhttpserver_v3core.la $(V3_NETWORK_LIBS)
 hpack_static_table_SOURCES = unit/hpack_static_table_test.cpp
 hpack_static_table_LDADD = $(top_builddir)/src/libhttpserver.la
 hpack_corpus_SOURCES = unit/hpack_corpus_test.cpp fuzz/hpack_fuzz.cpp
@@ -1264,7 +1273,9 @@ qpack_static_table_LDADD = $(top_builddir)/src/libhttpserver.la
 qpack_primitives_SOURCES = unit/qpack_primitives_test.cpp
 qpack_primitives_LDADD = $(top_builddir)/src/libhttpserver.la
 qpack_field_section_SOURCES = unit/qpack_field_section_test.cpp
-qpack_field_section_LDADD = $(top_builddir)/src/libhttpserver.la
+# Allocation fault injection requires the owner statically linked: a Windows
+# DLL binds its own operator new to the runtime DLL (stage-5 linkage rule).
+qpack_field_section_LDADD = $(top_builddir)/src/libhttpserver_v3core.la $(V3_NETWORK_LIBS)
 EXTRA_DIST += data/qpack/rfc9204.hpp
 
 check_PROGRAMS += http3_frame http3_settings http3_connection

@@ -32,7 +32,9 @@ class AdapterContracts(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.source = self.root / 'source'
         self.source.mkdir()
-        (self.source / 'unit.cpp').write_text('public source\n')
+        # Bytes, not text: write_text would translate the newline on Windows
+        # and the archived member digest would diverge from the recorded one.
+        (self.source / 'unit.cpp').write_bytes(b'public source\n')
         self.archive = self.root / 'source.tar.gz'
         with tarfile.open(self.archive, 'w:gz') as archive:
             archive.add(self.source, arcname='libhttpserver-3.0.0')
@@ -709,6 +711,7 @@ class AdapterContracts(unittest.TestCase):
         self.assertNotIn('H2Client', inspect.getclosurevars(runner.scenarios).unbound,
                          'aggregate/semantic HTTP2 witnesses cannot execute with an unbound client')
 
+    @unittest.skipIf(os.name == 'nt', 'the probe fixture is a POSIX shebang script; Windows TLS lanes drive PE probe executables')
     def test_tls_configuration_commands_do_not_overwrite_profile_logs(self):
         import os
         from package_commands import Commands
@@ -764,7 +767,15 @@ class AdapterContracts(unittest.TestCase):
     def test_runtime_inspection_rejects_unrelated_executable_as_shared_consumer(self):
         from release_package_provenance import validate_runtime
         identity = dict(source=str(Path(__file__).parent.parent), prefix=str(self.root / 'prefix'), tls='no')
-        with self.assertRaises(ValueError): validate_runtime(sys.executable, 'shared', identity)
+        if os.name == 'nt':
+            # The PE walker rejects the unrelated executable first (its own
+            # runtime DLLs do not resolve from an arbitrary directory); the
+            # shared-consumer linkage check only runs on ELF/Mach-O hosts.
+            spec = importlib.util.spec_from_file_location('adapter_audit', Path(__file__).parent.parent / 'scripts/audit-v3-installed-package.py')
+            audit = importlib.util.module_from_spec(spec); spec.loader.exec_module(audit)
+            with self.assertRaises((ValueError, audit.AuditError)): validate_runtime(sys.executable, 'shared', identity)
+        else:
+            with self.assertRaises(ValueError): validate_runtime(sys.executable, 'shared', identity)
 
     def test_installed_h1_gate_is_public_and_dependency_free_to_import(self):
         runner_path = Path(__file__).parent / 'check-v3-public-http1.py'

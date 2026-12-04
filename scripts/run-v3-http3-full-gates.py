@@ -169,11 +169,19 @@ def run_process(command, cwd, output, timeout, limit=MAX_ARTIFACT):
         row['failure'] = str(error)
     finally:
         if process and process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
+            # os.killpg does not exist on Windows (no process groups); the
+            # direct child is all this runner spawns, so terminate/kill it.
+            if hasattr(os, 'killpg'):
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
+                if hasattr(os, 'killpg'):
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
                 process.wait(timeout=5)
             row['returncode'] = process.returncode
         row['duration_seconds'] = round(time.monotonic() - start, 3)

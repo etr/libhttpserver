@@ -3,6 +3,7 @@
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -93,6 +94,7 @@ class FullGateContracts(unittest.TestCase):
             with self.assertRaises(self.gate.GateFailure):
                 self.gate.verify_artifacts([record])
 
+    @unittest.skipIf(os.name == 'nt', 'output privacy is the POSIX 0700 mode bit; Windows directories carry ACLs instead')
     def test_output_directory_is_fresh_and_private(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'evidence'
@@ -163,6 +165,7 @@ class FullGateContracts(unittest.TestCase):
             with self.assertRaises(self.gate.GateFailure):
                 self.gate.validate_network('http3-interop', Path(tmp), {})
 
+    @unittest.skipIf(os.name == 'nt', 'the fake native suites are POSIX shebang scripts; real suites on Windows are PE executables')
     def test_native_runner_rejects_missing_suite_nonzero_and_empty_summary(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp) / 'build'
@@ -297,6 +300,7 @@ class FullGateContracts(unittest.TestCase):
             self.assertEqual(saved, row)
             self.assertEqual(saved['returncode'], 77)
 
+    @unittest.skipIf(os.name == 'nt', 'the fake native suite is a POSIX shebang script; real suites on Windows are PE executables')
     def test_native_binary_identity_and_actual_configuration_are_retained(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp) / 'build'
@@ -345,6 +349,7 @@ class FullGateContracts(unittest.TestCase):
             self.gate.native_stage(build, ['http3_frame'], Path(tmp) / 'native-off')
             self.assertTrue(prior.is_file(), 'incremental builds must preserve prior evidence')
 
+    @unittest.skipIf(os.name == 'nt', 'the fake tshark/editcap tools are POSIX shebang scripts')
     def test_capture_preflight_requires_editcap_and_the_declared_decoder(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)

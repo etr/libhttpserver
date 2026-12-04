@@ -4,7 +4,7 @@ import hashlib
 import importlib.util
 import json
 import math
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import tarfile
 
@@ -75,7 +75,11 @@ def verify_library_files(build, prefix):
 def extract_archive(archive, directory):
     with tarfile.open(archive) as stream:
         members = stream.getmembers()
-        names = [Path(m.name) for m in members]
+        # Archive member names are tar (POSIX) paths; parsing them as the host
+        # Path makes "/outside" non-absolute on Windows (no drive) and lets the
+        # traversal guard miss it, so parse with PurePosixPath like
+        # scripts/lib/release_ci.py does.
+        names = [PurePosixPath(m.name) for m in members]
         need(names and len(members) < 20000 and sum(m.size for m in members) < 512 * 1024 * 1024,
              'archive exceeds release extraction bounds')
         need(all(not p.is_absolute() and '..' not in p.parts and '\\' not in m.name

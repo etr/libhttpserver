@@ -223,6 +223,17 @@ void http_output() {
         return engine_access::queues(*r.engine).output == 1024 && std::chrono::steady_clock::now() - steady >= 20ms;
     }), "stalled peer stops outbox admission");
     plateau(r, "HTTP output", produce);
+    // The CPU-sample window inside plateau() is idle, and a peer whose kernel
+    // buffers outlast the shrunken send buffers (Windows loopback auto-tunes
+    // the receive side) can drain the whole 1024-byte outbox during it, so
+    // re-saturate to a steady full queue before asserting admission stopped.
+    steady = std::chrono::steady_clock::now();
+    check(until([&] {
+        auto before = accepted; produce(1024);
+        if (accepted != before) steady = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(1ms);
+        return engine_access::queues(*r.engine).output == 1024 && std::chrono::steady_clock::now() - steady >= 20ms;
+    }), "output re-saturated after the parked window");
     check(sink.push(data).kind == h::detail::body_push::full, "output admission stopped");
     std::string wire;
     std::array<std::byte, 4096> scratch;
