@@ -369,8 +369,15 @@ class AuditTest(unittest.TestCase):
         self.assertEqual([record['argv'] for record in inspected],
                          [['nm', str(selected[0])], ['nm', str(native)]])
         self.assertFalse(selected[0].samefile(native))
-        self.assertEqual(inspected[1]['stdout'], 'used.o:\n U _fixture_runtime\n')
-        self.assertEqual(inspected[0]['stdout'], 'unused.o:\n U _MHD_start_daemon\n')
+        # The command record keeps only its digest; archive_symbols retains
+        # the verbatim member symbols for each inspected archive.
+        for record, expected in ((inspected[1], 'used.o:\n U _fixture_runtime\n'),
+                                 (inspected[0], 'unused.o:\n U _MHD_start_daemon\n')):
+            self.assertNotIn('stdout', record)
+            self.assertEqual(record['stdout_sha256'], hashlib.sha256(expected.encode()).hexdigest())
+            self.assertEqual(record['stdout_bytes'], len(expected.encode()))
+        self.assertEqual(receipt['archive_symbols'][str(selected[0])], 'unused.o:\n U _MHD_start_daemon\n')
+        self.assertEqual(receipt['archive_symbols'][str(native)], 'used.o:\n U _fixture_runtime\n')
         self.assertEqual(receipt['violations'], ['legacy archive symbol: MHD_start_daemon'])
 
     def test_no_policy_mode_accepts_legacy_closure(self):

@@ -23,8 +23,10 @@
 // (pollsys::open_listener). Pins: the three accepted address spellings
 // (IPv4 literal, any-address "" and "*", IPv6 literal), the resolved
 // port report (0 -> ephemeral, nonzero -> the requested port), the
-// SO_REUSEADDR option, nonblocking accept behavior (the poll backend's
-// adopt contract), and the typed rejection of a non-literal address.
+// platform's port-ownership socket option (SO_REUSEADDR on POSIX,
+// SO_EXCLUSIVEADDRUSE on Winsock), nonblocking accept behavior (the
+// poll backend's adopt contract), and the typed rejection of a
+// non-literal address.
 // TASK-119 adds the fill_peer battery (the accept-time peer capture)
 // over synthesized transport address storages, cross-checked against
 // net::parse_address so the byte path and the text path of one host
@@ -45,16 +47,19 @@ namespace {
 namespace pollsys = httpserver::detail::pollsys;
 namespace net = httpserver::net;
 
-// True iff SO_REUSEADDR is enabled on @p handle (both platforms spell
-// the option identically; only the option-value pointer type differs).
-bool reuseaddr_enabled(pollsys::native_socket_t handle) {
+// True iff the platform's port-ownership option is enabled on @p
+// handle: SO_REUSEADDR on POSIX, SO_EXCLUSIVEADDRUSE on Winsock (both
+// spell the option-value pointer type differently; see open_listener).
+bool port_ownership_enabled(pollsys::native_socket_t handle) {
     int value = 0;
 #if defined(_WIN32)
     int length = sizeof(value);
+    const int option = SO_EXCLUSIVEADDRUSE;
 #else
     socklen_t length = sizeof(value);
+    const int option = SO_REUSEADDR;
 #endif
-    return ::getsockopt(handle, SOL_SOCKET, SO_REUSEADDR,
+    return ::getsockopt(handle, SOL_SOCKET, option,
                         reinterpret_cast<char*>(&value), &length) == 0
         && value != 0;
 }
@@ -118,13 +123,23 @@ LT_BEGIN_AUTO_TEST(io_poll_sys_listener_suite, requested_port_reported)
     pollsys::close_socket(listener);
 LT_END_AUTO_TEST(requested_port_reported)
 
-// SO_REUSEADDR is set so a restarted server can rebind immediately.
+// The port-ownership option is set so a restarted server can rebind
+// immediately -- and on Winsock, so a second bind onto the live
+// listener is refused instead of hijacking the port.
 LT_BEGIN_AUTO_TEST(io_poll_sys_listener_suite, reuseaddr_set)
     std::uint16_t port = 0;
     pollsys::native_socket_t listener =
         pollsys::open_listener("127.0.0.1", 0, port);
     LT_CHECK(listener != pollsys::k_invalid_socket);
-    LT_CHECK(reuseaddr_enabled(listener));
+    LT_CHECK(port_ownership_enabled(listener));
+    // A second bind of the same specific address while the first
+    // listener is live must fail on every platform: the listener owns
+    // its port (the installed-consumer rollback scenarios and the
+    // partial-bind rollback contract depend on the refusal).
+    std::uint16_t collision = 0;
+    pollsys::native_socket_t squatter =
+        pollsys::open_listener("127.0.0.1", port, collision);
+    LT_CHECK(squatter == pollsys::k_invalid_socket);
     pollsys::close_socket(listener);
 LT_END_AUTO_TEST(reuseaddr_set)
 

@@ -2,17 +2,26 @@
 """Exercise the task-local runner's fail-closed contract."""
 import os
 import pathlib
+import platform
+import shutil
 import subprocess
 import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 RUNNER = ROOT / 'scripts/run-v3-http1-websocket-gates.sh'
+BASH = 'bash'
+if platform.system() == 'Windows':
+    # CreateProcess searches System32 before PATH for an unqualified name;
+    # resolve through PATH like scripts/lib/release_ci.py does.
+    found = shutil.which('bash', path=os.environ.get('PATH', ''))
+    if found:
+        BASH = str(pathlib.Path(found).resolve())
 
 
 class GateRunnerTest(unittest.TestCase):
     def invoke(self, build, *args):
-        return subprocess.run(['bash', str(RUNNER), '--build-dir', str(build),
+        return subprocess.run([BASH, str(RUNNER), '--build-dir', str(build),
                                '--log-dir', str(build / 'logs'), *args],
                               capture_output=True, text=True, timeout=15)
 
@@ -52,7 +61,7 @@ class GateRunnerTest(unittest.TestCase):
             env = os.environ.copy()
             # This miniature source fixture is independent of the enclosing release archive.
             env.pop('V3_RELEASE_IDENTITY', None)
-            result = subprocess.run(['bash', str(runner), '--build-dir', str(build),
+            result = subprocess.run([BASH, str(runner), '--build-dir', str(build),
                                      '--tests', 'failing'], capture_output=True, timeout=15, env=env)
             self.assertEqual(result.returncode, 7)
 

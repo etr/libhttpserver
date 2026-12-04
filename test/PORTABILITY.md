@@ -207,6 +207,108 @@ blocks.
   POSIX type to cast to), not a coverage loss for any production
   call site.
 
+### `response_source_rig.hpp` — `filled_pipe` payload bound (all platforms)
+
+- **Symptom**: the rig constructor writes the whole payload through a
+  blocking fd before any reader exists. An 8192-byte payload hung
+  FreeBSD acceptance runs twice (2026-10-30 and 2026-11-30,
+  `threaded_pipe_sends_single_winner`, killed at the 600s wrapper
+  bound); macOS (16 KiB) and Linux (64 KiB) pipe capacities masked it.
+- **Root cause**: POSIX kernel pipe capacities are fixed and small —
+  the supported floor is FreeBSD's 8 KiB default
+  (`kern.ipc.maxpipedata`). Unlike the Windows branch (which sizes its
+  own `_pipe` buffer to the payload), a POSIX rig cannot raise the
+  kernel capacity portably (`F_SETPIPE_SZ` is not available
+  everywhere).
+- **Repair in force**: every `filled_pipe` payload stays at or under
+  4096 bytes (documented on the class). Any future pipe-feeding test
+  must respect the same bound; payloads do not need to be large — the
+  pipe sources verify streaming and one-shot semantics, not
+  throughput.
+
+### `response_definition_test.cpp` — mid-send truncation vs stdio readahead (all platforms)
+
+- **Symptom**: `file_send_truncated_mid_send_fails` passed on
+  Linux/macOS but completed as a legal success on FreeBSD
+  (2026-12-02: `done==1`, outcome okay, `end_calls()==1` after the
+  truncation).
+- **Root cause**: the reopen_file cursor reads through `std::ifstream`,
+  whose underlying `FILE*` buffers up to the filesystem's `st_blksize`
+  ahead of the pulled position (4 KiB on ext4/APFS, 32 KiB on FreeBSD
+  UFS, up to 128 KiB on ZFS). Bytes already staged in that user-space
+  buffer survive an on-disk `ftruncate` — `fread` keeps serving them
+  with no error and no EOF — so a 40 KiB payload whose both parked
+  chunks drove ~36.8 KiB of refills was fully covered by a 32 KiB
+  buffer. Production `pull_file` behaved correctly for what it
+  observed on every platform.
+- **Repair in force**: the payload is 2 MiB, leaving ~2 MiB owed after
+  the parked chunk — past any plausible `st_blksize` — and the
+  wake-and-pull drive bound is 256 rounds so buffered pulls drain
+  before the shrink must surface. Any future mid-send-mutation test of
+  a stream-buffered source must keep the bytes-owed-after-park larger
+  than the largest plausible stdio buffer.
+
+### `native_websocket_client.py` — handshake churn vs the header deadline (all platforms)
+
+- **Symptom**: the raw handshake-split loop opens ~200 sequential
+  connections. On the loaded FreeBSD acceptance VM (2026-12-04, run
+  47289018867), one connection was closed by the server before any
+  response byte ("EOF before handshake") after the malformed-refusal
+  cases had passed.
+- **Root cause**: the fixture deliberately keeps
+  `options.timeouts().header` short (100 ms) to prove that deadline no
+  longer governs upgraded frames, and the deadline anchors at the
+  connection start (`connection_engine.cpp` watchdog planning). On a
+  slow loaded VM, a single accept-to-parse span of the churn loops can
+  legitimately expire before the 101 is written; the server then
+  closes gracefully and the client sees EOF. The server behaved to
+  its configuration; the churn volume is the exposure.
+- **Repair in force**: `attempted()` restarts a connection the server
+  closed before its handshake completed on a fresh connection, at most
+  4 attempts, and reports the restart count. A deterministic close
+  still fails the suite; everything after the 101 is never retried.
+  New per-connection churn loops should route through the same helper.
+
+### `native_websocket_client.py` — fixture spawn on Windows
+
+- **Symptom**: the e2e timed out waiting for the fixture's READY line
+  (2026-12-04, run 47289018867) while every automake-driven native
+  test passed: the fixture process produced no output and exited
+  silently.
+- **Root cause**: in this lane libtool builds the shared library, so
+  make-check programs normally run through the libtool wrapper script,
+  which puts the built DLL directories on PATH. The e2e client is the
+  only make-check consumer that spawns a built binary directly, and a
+  native Windows CreateProcess cannot execute the wrapper (a shell
+  script without an extension); the spawned real binary imports the
+  v3core DLL from `src/.libs`, which is not on PATH, and the Windows
+  loader terminates it before `main()`.
+- **Repair in force**: `launch()` resolves the real `.libs/<name>.exe`
+  on `os.name == 'nt'` and prepends `build/src/.libs` and
+  `build/test/.libs` to the child PATH; POSIX spawn is unchanged.
+  `start()` reports the fixture's exit code and captured stderr when
+  READY never arrives, so a future start-time death carries its own
+  evidence.
+
+## Listener port ownership (`pollsys::open_listener`)
+
+`open_listener` sets the platform's port-ownership socket option
+before binding: `SO_REUSEADDR` on POSIX and `SO_EXCLUSIVEADDRUSE` on
+Winsock. On Winsock, `SO_REUSEADDR` means "forcibly bind a port another
+socket is actively serving" (Microsoft's socket-security guidance is
+that server applications must use `SO_EXCLUSIVEADDRUSE` instead): two
+listeners could silently share one port with nondeterministic
+connection delivery, and every same-address bind-conflict scenario —
+including the installed-consumer `rollback` one-shots that verify
+partial-bind rollback — would observe the second bind succeed
+(2026-12-02 mingw64/Windows acceptance failures,
+`partial H2 bind was retained`). The exclusive option preserves the
+restart property POSIX `SO_REUSEADDR` provides (a restarted server
+rebinds its port once the previous listening socket closed — a
+listening socket carries no TIME_WAIT of its own) while refusing every
+bind onto a live listener. `io_poll_sys_listener` pins both the option
+and the live-listener bind refusal on every platform.
+
 ## Adding a new entry
 
 1. Add a `// reason: <one-liner>` comment within the 5 lines immediately

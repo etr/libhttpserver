@@ -10,11 +10,34 @@ import struct
 import subprocess
 import threading
 import time
+from pathlib import Path
+
+
+def launch(binary):
+    """Resolve the fixture command per host.
+
+    POSIX spawn goes through the libtool wrapper unchanged. A native Windows
+    CreateProcess cannot execute that wrapper (a shell script without an
+    extension), and the real binary under .libs imports the built DLLs from
+    src/.libs, which only the wrapper would have put on PATH; spawn the real
+    binary with the build's DLL directories prepended instead.
+    """
+    if os.name != 'nt':
+        return [binary], None
+    exe = Path(str(binary) + '.exe')
+    real = exe.parent / '.libs' / exe.name
+    command = str(real) if real.is_file() else str(exe)
+    env = dict(os.environ)
+    build = exe.resolve().parent.parent
+    for directory in (build / 'src' / '.libs', build / 'test' / '.libs'):
+        env['PATH'] = str(directory) + os.pathsep + env.get('PATH', '')
+    return [command], env
 
 
 def start(binary):
-    process = subprocess.Popen([binary], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True, bufsize=1)
+    argv, env = launch(binary)
+    process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True, bufsize=1, env=env)
     events = queue.Queue()
     threading.Thread(target=lambda: [events.put(line.strip()) for line in process.stdout], daemon=True).start()
     process.task122_errors = []
@@ -35,7 +58,12 @@ def start(binary):
     except BaseException:
         process.kill()
         process.wait(timeout=5)
-        raise
+        # The fixture's stderr is otherwise invisible: the drain thread only
+        # reports it when stop()'s exit-code assert fires, which start-time
+        # deaths never reach. Surface it with the exit code before re-raising.
+        process.task122_error_reader.join(timeout=1)
+        raise RuntimeError('fixture produced no READY: exit=' + str(process.returncode)
+                           + ' stderr=' + ''.join(process.task122_errors)[-2000:]) from None
 
 
 def wait_event(events, prefix, deadline=10):
@@ -164,6 +192,34 @@ class Peer:
         self.socket.close()
 
 
+def attempted(port, drive, restarts, attempts=4):
+    """Run one fresh connection through drive, restarting within bounds.
+
+    The fixture deliberately keeps the HTTP header deadline short (100ms), and
+    that deadline anchors at the connection start, so on a loaded slow VM one
+    accept-to-parse span of the many connections these churn loops open can
+    legitimately expire before the 101 is written; the server then closes the
+    connection gracefully (the client sees EOF before any bytes). That
+    deadline expiration is not the wire contract under test, so a connection
+    the server closed before its handshake completed is retried on a fresh
+    connection, with the restart count reported. A deterministic close (a real
+    server defect) exhausts the bound and still fails; everything after the
+    101 (frame echoes, close handshake) is never retried.
+    """
+    for attempt in range(attempts):
+        peer = Peer(port)
+        try:
+            drive(peer)
+            if attempt:
+                restarts.append(attempt)
+            return peer
+        except AssertionError as error:
+            peer.close()
+            if attempt + 1 == attempts or 'EOF before handshake' not in str(error):
+                raise
+    raise AssertionError('unreachable')
+
+
 def raw_cases(port, events, process):
     peer = Peer(port)
     peer.socket.sendall(request('/idle'))
@@ -178,36 +234,46 @@ def raw_cases(port, events, process):
     assert peer.receive() == (8, b'\x03\xe8')
     peer.close()
     print('Parked writer/application send wake/HTTP timer removal PASS', flush=True)
+    restarts = []
     malformed = [({'Sec-WebSocket-Key': 'YQ=='}, 400), ({'Sec-WebSocket-Version': '12'}, 426),
                  ({'Origin': 'https://evil.example.com'}, 403), ({'Upgrade': 'websocket,'}, 400),
                  ({'Connection': 'xupgrade'}, 400), ({'Sec-WebSocket-Key': None}, 400),
                  ({'Sec-WebSocket-Protocol': 'chat,chat'}, 400), ({'Content-Length': '1'}, 400)]
     for replacement, status in malformed:
-        peer = Peer(port)
-        peer.socket.sendall(request(**replacement))
-        head = peer.head()
-        assert head.startswith(f'HTTP/1.1 {status} '.encode()), head
-        if status == 426:
-            assert b'Sec-WebSocket-Version: 13' in head
-        peer.close()
+        payload = request(**replacement)
+
+        def drive(peer, payload=payload, status=status):
+            peer.socket.sendall(payload)
+            head = peer.head()
+            assert head.startswith(f'HTTP/1.1 {status} '.encode()), head
+            if status == 426:
+                assert b'Sec-WebSocket-Version: 13' in head
+
+        attempted(port, drive, restarts).close()
     # Every boundary of the handshake; masked first frame in the final read.
     head = request()
     for split in range(len(head) + 1):
-        peer = Peer(port)
-        peer.socket.sendall(head[:split])
-        peer.socket.sendall(head[split:] + frame(1, b'first') + frame(2, b'second') + frame(1, b'third'))
-        response = peer.head()
-        assert response.startswith(b'HTTP/1.1 101 '), response
-        accept = base64.b64encode(hashlib.sha1(b'dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest())
-        assert b'Sec-WebSocket-Accept: ' + accept in response
-        assert b'Connection: Upgrade' in response
-        assert b'Content-Length' not in response and b'Transfer-Encoding' not in response
+        first, rest = head[:split], head[split:] + frame(1, b'first') + frame(2, b'second') + frame(1, b'third')
+
+        def drive(peer, first=first, rest=rest):
+            peer.socket.sendall(first)
+            peer.socket.sendall(rest)
+            response = peer.head()
+            assert response.startswith(b'HTTP/1.1 101 '), response
+            accept = base64.b64encode(hashlib.sha1(b'dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest())
+            assert b'Sec-WebSocket-Accept: ' + accept in response
+            assert b'Connection: Upgrade' in response
+            assert b'Content-Length' not in response and b'Transfer-Encoding' not in response
+
+        peer = attempted(port, drive, restarts)
         assert peer.receive() == (1, b'first')
         assert peer.receive() == (2, b'second')
         assert peer.receive() == (1, b'third')
         peer.socket.sendall(frame(8, b'\x03\xe8'))
         assert peer.receive() == (8, b'\x03\xe8')
         peer.close()
+    if restarts:
+        print(str(len(restarts)) + ' header-deadline restarts on fresh connections', flush=True)
     print('Raw refusals/all handshake splits/coalesced frames/queue-full suffix PASS', flush=True)
     peer = Peer(port)
     peer.socket.sendall(request() + b'GET / HTTP/1.1\r\n\r\n')

@@ -259,7 +259,9 @@ http1_response_outbox_LDADD = $(LDADD)
 
 # TASK-108 step 1: loopback/any-address listener bind helper
 # (pollsys::open_listener): v4/ANY/v6 literals, resolved port report,
-# SO_REUSEADDR, nonblocking accept, name rejection. TASK-119 adds the
+# the port-ownership option (SO_REUSEADDR; SO_EXCLUSIVEADDRUSE on
+# Winsock) plus the live-listener bind refusal, nonblocking accept,
+# name rejection. TASK-119 adds the
 # fill_peer battery (accept-time peer capture) cross-checked against
 # net::parse_address over the shared byte decode in v3core
 # (detail/net_address.cpp), so the suite uses the default LDADD and
@@ -466,6 +468,10 @@ forms_multipart_corpus_CPPFLAGS = $(AM_CPPFLAGS) -DPARITY_TRANSCRIPT_DIR='"$(top
 
 # Public headers are self-contained; compiled behavior uses normal library linkage.
 server_routes_families_SOURCES = unit/server_routes_families_test.cpp
+# The allocation probe is an executable operator-new override; a Windows DLL
+# binds its own allocations to the runtime DLL, so the counted code must be
+# linked statically (stage-5 linkage rule).
+server_routes_families_LDADD = $(top_builddir)/src/libhttpserver_v3core.la $(V3_NETWORK_LIBS)
 
 # TASK-118 step 2: the lifecycle hook vocabulary and bus (plan D4).
 # The bus storage lives in v3core (detail/server_hooks.cpp), so the
@@ -583,7 +589,10 @@ TESTS += integ/native_websocket_e2e.sh
 EXTRA_DIST += integ/native_websocket_e2e.sh
 
 task_resume_signal_lifetime_SOURCES = unit/task_resume_signal_lifetime_test.cpp
-task_resume_signal_lifetime_LDADD = $(top_builddir)/src/libhttpserver.la
+# The timeout-registration interleaving hook is an executable operator-new
+# override; a Windows DLL binds its own allocations to the runtime DLL, so the
+# owner must be linked statically (stage-5 linkage rule).
+task_resume_signal_lifetime_LDADD = $(top_builddir)/src/libhttpserver_v3core.la $(V3_NETWORK_LIBS)
 
 # Windows children bound DLL process-detach retirement; POSIX checks ordinary
 # explicit timer ownership without changing its process lifetime semantics.
@@ -726,6 +735,12 @@ consumer_v3_features_SOURCES = headers/consumer_v3_features.cpp
 consumer_v3_features_CPPFLAGS = -I$(top_srcdir)/src
 consumer_v3_features_LDADD = $(top_builddir)/src/libhttpserver_v3core.la
 AM_TESTS_ENVIRONMENT = V3_TLS_MODE="$(enable_v3_tls)"; export V3_TLS_MODE;
+
+# Bound every native test program so one hung binary cannot consume a
+# whole CI make-check command budget; the wrapper degrades to a plain
+# exec where timeout(1) is unavailable (macOS by default).
+LOG_COMPILER = $(top_srcdir)/test/timeout-wrapper.sh
+EXTRA_DIST += timeout-wrapper.sh
 
 basic_auth_corpus_LDFLAGS = $(V3_TLS_LDFLAGS) $(AM_LDFLAGS)
 
@@ -897,7 +912,9 @@ EXTRA_DIST += data/tls_credentials/client-expired-key.pem data/tls_credentials/c
 
 check_PROGRAMS += hpack_primitives hpack_static_table hpack_corpus
 hpack_primitives_SOURCES = unit/hpack_primitives_test.cpp
-hpack_primitives_LDADD = $(top_builddir)/src/libhttpserver.la
+# Allocation observation requires the owner statically linked: a Windows DLL
+# binds its own operator new to the runtime DLL (stage-5 linkage rule).
+hpack_primitives_LDADD = $(top_builddir)/src/libhttpserver_v3core.la $(V3_NETWORK_LIBS)
 hpack_static_table_SOURCES = unit/hpack_static_table_test.cpp
 hpack_static_table_LDADD = $(top_builddir)/src/libhttpserver.la
 hpack_corpus_SOURCES = unit/hpack_corpus_test.cpp fuzz/hpack_fuzz.cpp
@@ -1256,7 +1273,9 @@ qpack_static_table_LDADD = $(top_builddir)/src/libhttpserver.la
 qpack_primitives_SOURCES = unit/qpack_primitives_test.cpp
 qpack_primitives_LDADD = $(top_builddir)/src/libhttpserver.la
 qpack_field_section_SOURCES = unit/qpack_field_section_test.cpp
-qpack_field_section_LDADD = $(top_builddir)/src/libhttpserver.la
+# Allocation fault injection requires the owner statically linked: a Windows
+# DLL binds its own operator new to the runtime DLL (stage-5 linkage rule).
+qpack_field_section_LDADD = $(top_builddir)/src/libhttpserver_v3core.la $(V3_NETWORK_LIBS)
 EXTRA_DIST += data/qpack/rfc9204.hpp
 
 check_PROGRAMS += http3_frame http3_settings http3_connection
@@ -1315,7 +1334,7 @@ if NATIVE_V3_TLS
 check_PROGRAMS += quic_interop_tls
 quic_interop_tls_SOURCES = unit/quic_interop_tls_test.cpp support/http3_network_owner.cpp support/http3_network_lifecycle.cpp support/quic_interop_files.cpp
 quic_interop_tls_CPPFLAGS = $(http3_network_owner_CPPFLAGS)
-quic_interop_tls_LDADD = libquic_interop_provider.a $(top_builddir)/src/.libs/libhttpserver_v3core.a $(V3_TLS_LIBS) -lpthread -ldl
+quic_interop_tls_LDADD = libquic_interop_provider.a $(top_builddir)/src/.libs/libhttpserver_v3core.a $(V3_TLS_LIBS) -lpthread $(V3_TLS_DL_LIBS) $(V3_NETWORK_LIBS)
 quic_interop_tls_LDFLAGS = $(tls_io_LDFLAGS)
 endif
 check_PROGRAMS += quic_interop_files
@@ -1588,7 +1607,6 @@ consumer_v3_peer_policy_runtime_LDADD = $(top_builddir)/src/libhttpserver_v3core
 consumer_v3_peer_policy_runtime_LDFLAGS = $(V3_TLS_LDFLAGS) $(AM_LDFLAGS)
 
 check_PROGRAMS += http_cookie consumer_v3_cookie
-TESTS += http_cookie consumer_v3_cookie
 http_cookie_SOURCES = unit/http_cookie_test.cpp
 http_cookie_LDADD = $(top_builddir)/src/libhttpserver.la $(V3_TLS_LIBS)
 http_cookie_LDFLAGS = $(V3_TLS_LDFLAGS) $(AM_LDFLAGS)
@@ -1598,7 +1616,6 @@ consumer_v3_cookie_LDADD = $(top_builddir)/src/libhttpserver.la $(V3_TLS_LIBS)
 consumer_v3_cookie_LDFLAGS = $(V3_TLS_LDFLAGS) $(AM_LDFLAGS)
 
 check_PROGRAMS += consumer_v3_cookie_wire
-TESTS += consumer_v3_cookie_wire
 consumer_v3_cookie_wire_SOURCES = integ/consumer_v3_cookie_wire.cpp
 consumer_v3_cookie_wire_CPPFLAGS = -I$(top_srcdir)/src -I$(top_srcdir)/test -I$(top_srcdir)/examples
 consumer_v3_cookie_wire_LDADD = $(top_builddir)/src/libhttpserver.la $(V3_TLS_LIBS)
@@ -1646,11 +1663,9 @@ compiled_operations_CPPFLAGS = -I$(top_srcdir)/src
 compiled_operations_LDADD = $(top_builddir)/src/libhttpserver.la
 
 check_PROGRAMS += protocol_limits
-TESTS += protocol_limits
 protocol_limits_SOURCES = unit/protocol_limits_test.cpp
 
 check_PROGRAMS += protocol_compression
-TESTS += protocol_compression
 protocol_compression_SOURCES = unit/protocol_compression_test.cpp
 
 TESTS += integ/release_ci_test.py integ/release_platform_bundle_test.py

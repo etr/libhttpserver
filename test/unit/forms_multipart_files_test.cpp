@@ -48,6 +48,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>  // NOLINT(build/c++17): C++20 tests.
 #include <iostream>
 #include <optional>
 #include <stdexcept>
@@ -73,8 +74,15 @@ constexpr const char* k_type = "multipart/form-data; boundary=P9B";
 class scratch_dir {
  public:
     scratch_dir() {
-        char tmpl[] = "/tmp/lht-multipart-XXXXXX";
-        char* made = mkdtemp(tmpl);
+        // A literal "/tmp" template only exists on POSIX (a native Windows
+        // binary resolves a leading slash against the current drive's root,
+        // whose /tmp does not exist), so anchor the mkdtemp template at the
+        // platform temp directory like the other suites.
+        std::string pattern = std::filesystem::temp_directory_path().string()
+                            + "/lht-multipart-XXXXXX";
+        std::vector<char> tmpl(pattern.begin(), pattern.end());
+        tmpl.push_back('\0');
+        char* made = mkdtemp(tmpl.data());
         if (made != nullptr) path_ = made;
     }
 
@@ -443,7 +451,10 @@ LT_BEGIN_AUTO_TEST(forms_multipart_files_suite, keep_callback_once)
             LT_CHECK(drive(sink, body).empty());
         }
         LT_CHECK(dir.entries().size() == static_cast<std::size_t>(1));
-        LT_CHECK(read_file(dir.path() + "/" + dir.entries()[0]) == "kept");
+        // CHECK macros are fail-continue, so guard the follow-up indexing.
+        if (dir.entries().size() == 1) {
+            LT_CHECK(read_file(dir.path() + "/" + dir.entries()[0]) == "kept");
+        }
     }
     {
         scratch_dir dir;

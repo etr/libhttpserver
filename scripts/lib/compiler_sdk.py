@@ -108,8 +108,14 @@ def verify(context, compiler):
     require(query['argv'] == context['compiler_argv'] + ['-###', '-x', 'c++', '-c', os.devnull, '-o', os.devnull],
             'different SDK query command')
     sdk, metadata, driver, target = _selected(query)
-    require((str(sdk), str(metadata), str(driver), target) ==
-            (context['sdk'], context['metadata']['path'], context['driver']['path'], context['target']), 'changed SDK query selection')
+    # The driver echoes its own separator style; compare normalized paths so a
+    # backslash query selection matches forward-slash retained records (msys2
+    # python preserves unix separators in str(Path)).
+    def same_path(left, right):
+        return os.path.normpath(str(left)) == os.path.normpath(str(right))
+    require(same_path(sdk, context['sdk']) and same_path(metadata, context['metadata']['path'])
+            and same_path(driver, context['driver']['path']) and target == context['target'],
+            'changed SDK query selection')
     for record in [context['metadata'], context['driver'], *context['compiler_inputs'].values()]:
         verify_artifact(record)
     data = bytes.fromhex(context['metadata_hex'])

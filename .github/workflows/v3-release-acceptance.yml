@@ -177,8 +177,13 @@ jobs:
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
         name: platform-Darwin-failure-evidence
+        # Documents only: the whole platform tree (build lanes included)
+        # measured 8.85 GB on this runner in run 47064150035.
         path: |-
-          ${{ runner.temp }}/platform
+          ${{ runner.temp }}/platform/*.json
+          ${{ runner.temp }}/platform/**/*.json
+          ${{ runner.temp }}/platform/**/*.log
+          ${{ runner.temp }}/platform/**/*.trs
           ${{ runner.temp }}/v3-toolchain
           ${{ runner.temp }}/prerequisites/preparation.json
           ${{ runner.temp }}/prerequisites/*.log
@@ -254,8 +259,13 @@ jobs:
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
         name: platform-Windows-failure-evidence
+        # Documents only: the whole platform tree measured 4.6 GB on this
+        # runner in run 47064150035 and grows with the build lanes.
         path: |-
-          ${{ runner.temp }}/platform
+          ${{ runner.temp }}/platform/*.json
+          ${{ runner.temp }}/platform/**/*.json
+          ${{ runner.temp }}/platform/**/*.log
+          ${{ runner.temp }}/platform/**/*.trs
           ${{ runner.temp }}/prerequisites/preparation.json
           ${{ runner.temp }}/prerequisites/*.log
           ${{ runner.temp }}/prerequisites-ci.log
@@ -269,7 +279,7 @@ jobs:
   freebsd:
     runs-on: ubuntu-24.04
     needs: prepare
-    timeout-minutes: 180
+    timeout-minutes: 300
     outputs:
       artifact_id: ${{ steps.proof.outputs.artifact-id }}
       artifact_digest: ${{ steps.proof.outputs.artifact-digest }}
@@ -299,7 +309,37 @@ jobs:
           set -eu
           export RUNNER_TEMP=/tmp/v3-release-${{ github.run_id }}-${{ github.run_attempt }}
           mkdir -p "$RUNNER_TEMP/platform-evidence"
-          trap 'cp -R "$RUNNER_TEMP/platform" "$RUNNER_TEMP/platform-evidence/" 2>/dev/null || true; cp -R "$RUNNER_TEMP/prerequisites" "$RUNNER_TEMP/platform-evidence/" 2>/dev/null || true; cp -R "$RUNNER_TEMP/platform-evidence" ./platform-evidence' EXIT
+          copy_bounded_evidence() {
+            # Failure evidence is receipts, logs and finished bundles only:
+            # the previous whole-tree copies exhausted the runner disk in run
+            # 47189408281 (the two -O0 -g build lanes alone measure 8.25 GB,
+            # and retention, tar, trap copy and scp each duplicated them).
+            python3 - "$RUNNER_TEMP/platform" "$RUNNER_TEMP/platform-evidence/platform" <<'COPY_PY'
+          import shutil, sys
+          from pathlib import Path
+          source, target = Path(sys.argv[1]), Path(sys.argv[2])
+          if not source.is_dir():
+              sys.exit(0)
+          for path in sorted(source.rglob("*")):
+              if path.is_file() and path.suffix in (".json", ".log", ".trs", ".gz"):
+                  relative = path.relative_to(source)
+                  (target / relative).parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(path, target / relative)
+          COPY_PY
+            python3 - "$RUNNER_TEMP/prerequisites" "$RUNNER_TEMP/platform-evidence/prerequisites" <<'COPY_PY'
+          import shutil, sys
+          from pathlib import Path
+          source, target = Path(sys.argv[1]), Path(sys.argv[2])
+          if not source.is_dir():
+              sys.exit(0)
+          target.mkdir(parents=True, exist_ok=True)
+          for pattern in ("*.json", "*.log"):
+              for path in sorted(source.glob(pattern)):
+                  if path.is_file():
+                      shutil.copy2(path, target / path.name)
+          COPY_PY
+          }
+          trap 'status=$?; trap - EXIT; copy_bounded_evidence 2>/dev/null || true; cp -R "$RUNNER_TEMP/platform-evidence" ./platform-evidence; exit "$status"' EXIT
           # Guest root must trust only the host checkout, including in Python's Git children.
           export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0="$PWD"
           git_log="$RUNNER_TEMP/platform-evidence/git-provenance.log"
@@ -332,6 +372,12 @@ jobs:
           fi
           test "$(node --version)" = v24.15.0
           python3 -c 'import subprocess; subprocess.run(["git","--version"],check=True)'
+          # The native peer-policy runtime test binds 127.0.0.2 as its
+          # admin source address; FreeBSD only configures 127.0.0.1 on
+          # lo0 by default, so the alias must exist before make check.
+          if ifconfig lo0 >/dev/null 2>&1; then
+            ifconfig lo0 alias 127.0.0.2 2>/dev/null || ifconfig lo0 | grep -q '127\.0\.0\.2'
+          fi
           python3 scripts/ci-freebsd-toolchain.py --output "$RUNNER_TEMP/platform-evidence/toolchain"
           . "$RUNNER_TEMP/platform-evidence/toolchain/toolchain.env"
           python3 scripts/prepare-v3-package-ci.py --output "$RUNNER_TEMP/prerequisites" --make gmake

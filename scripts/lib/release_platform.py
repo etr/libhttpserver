@@ -11,7 +11,17 @@ import release_artifact as identity
 
 PLATFORMS = ('FreeBSD', 'Darwin', 'Windows')
 MAX_FILES = 20000
-MAX_BYTES = 8 * 1024 * 1024 * 1024
+# The retained tree is the evidence documents (*.json receipts, *.log/*.trs
+# test records) plus the selected tools and receipt-referenced files; the
+# -O0 -g build lanes stay out (run-v3-release-ci.py collects the set).
+# Runs 47064150035/47189408281 measured the whole-tree shape this replaced:
+# 8.249 GB / 6,220 files on FreeBSD (two lanes with llvm19 debug info),
+# which exhausted the runner disk once retention, tar, trap copy and scp
+# each duplicated it, and a 16 GiB-bound bundle cannot fit the shared gate
+# runner three times. The document/tool/referenced shape measures ~1 GiB
+# per producer (darwin's full-tree bundle tarred to 0.9 GB compressed);
+# keep 4x headroom above it.
+MAX_BYTES = 4 * 1024 * 1024 * 1024
 
 
 def read_document(path):
@@ -53,7 +63,8 @@ def retain(destination, platform, receipt, paths):
     for path in sorted(paths):
         logical = str(path)
         value = record(path); total += value['bytes']
-        require(len(catalog) < MAX_FILES and total <= MAX_BYTES, 'platform evidence exceeds bounds')
+        require(len(catalog) < MAX_FILES, 'platform evidence exceeds the file-count bound: ' + str(MAX_FILES))
+        require(total <= MAX_BYTES, 'platform evidence exceeds the byte bound: ' + str(total))
         name = 'bytes/' + value['sha256']
         target = destination / name
         if not target.exists(): shutil.copyfile(path, target)
@@ -153,7 +164,7 @@ def package_origin(root, origin, read_json, read_text, expected, platform, read_
                 receipt = suites[name]
                 observed = matrix.suite_result(read_text(receipt['log']), 0)
                 require(all(receipt.get(k) == v for k, v in observed.items()), 'stale platform suite summary')
-                require(set(definition.get('required_cases', [])) <= set(observed['case_names']), 'pruned platform suite')
+                matrix.check_suite_cases(definition, platform, linkage, observed['case_names'])
     return result
 
 

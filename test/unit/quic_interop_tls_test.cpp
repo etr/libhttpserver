@@ -97,7 +97,13 @@ LT_BEGIN_AUTO_TEST(interop_tls_suite, secret_export_rejects_symlinks_and_fails_c
     std::filesystem::create_directory(root);
     const auto destination = root / "destination", path = root / "keys";
     std::ofstream(destination).write("original", 8);
-    std::filesystem::create_symlink(destination, path);
+    // Unprivileged Windows cannot create symbolic links (no
+    // SeCreateSymbolicLinkPrivilege/Developer Mode); the fixture creation is
+    // environmental, and the keylog-symlink refusal evidence is POSIX-owned.
+    std::error_code symlink_ec;
+    std::filesystem::create_symlink(destination, path, symlink_ec);
+    LT_SKIP_IF(static_cast<bool>(symlink_ec),
+               "symlink fixtures need symlink privileges; refusal evidence is POSIX-owned");
     setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1", 1);
     setenv("SSLKEYLOGFILE", path.c_str(), 1);
     hd::tls_credentials_registry registry;
