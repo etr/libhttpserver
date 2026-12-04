@@ -289,7 +289,7 @@ LT_END_AUTO_TEST(ready_peer_reads_output_after_quiet_idle)
 LT_BEGIN_AUTO_TEST(upgrade_transport_suite, stalled_output_after_quiet_idle_gets_full_write_interval)
     std::atomic<bool> timed_out{false}; h::resume_signal send; rig r; r.config.timeouts.write_idle = 100ms;
     int small = 1024;
-    LT_CHECK(::setsockopt(r.pair.local(), SOL_SOCKET, SO_SNDBUF, &small, sizeof small) == 0);
+    LT_CHECK(shrink_send_buffer(r.pair.local(), small));
     r.routes.route(h::http::method::known(h::http::method_id::get), "/", [&](h::exchange& x) -> h::task<void> {
         auto result = co_await x.upgrade({});
         if (!result.session) co_return;
@@ -347,7 +347,7 @@ LT_END_AUTO_TEST(prior_app_close_anchor_survives_drain_and_stale_timer_is_reject
 LT_BEGIN_AUTO_TEST(upgrade_transport_suite, close_during_stalled_101_expires_without_promotion_reset)
     std::atomic<int> closes{0}; std::string reason; rig r; std::string protocol(32768, 'p');
     int small = 1024;
-    LT_CHECK(::setsockopt(r.pair.local(), SOL_SOCKET, SO_SNDBUF, &small, sizeof small) == 0);
+    LT_CHECK(shrink_send_buffer(r.pair.local(), small));
     r.config.timeouts.ws_close = 30ms; r.config.timeouts.handshake = 2s; r.config.timeouts.write_idle = 10s;
     r.routes.route(h::http::method::known(h::http::method_id::get), "/", [&](h::exchange& x) -> h::task<void> {
         h::ws_upgrade_options options; options.subprotocols = {protocol};
