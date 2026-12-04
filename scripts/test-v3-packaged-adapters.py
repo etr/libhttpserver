@@ -403,7 +403,10 @@ class AdapterContracts(unittest.TestCase):
             self.assertIsNotNone(context, 'real Clang Darwin driver dry run must produce one selected context')
             self.assertEqual(compiler_sdk.verify(context, compiler), str(metadata))
         self.assertEqual(context['metadata_hex'], metadata.read_bytes().hex())
-        self.assertEqual(list(sdk.iterdir()), [metadata])
+        # str(Path) preserves the input separator style on the msys2
+        # interpreter, so WindowsPath equality across styles is False;
+        # the SDK directory must hold exactly the metadata file name.
+        self.assertEqual([entry.name for entry in sdk.iterdir()], [metadata.name])
 
     def test_sdk_context_is_rechecked_in_actual_compile_working_directory(self):
         import compiler_sdk
@@ -771,9 +774,14 @@ class AdapterContracts(unittest.TestCase):
             # The PE walker rejects the unrelated executable first (its own
             # runtime DLLs do not resolve from an arbitrary directory); the
             # shared-consumer linkage check only runs on ELF/Mach-O hosts.
-            spec = importlib.util.spec_from_file_location('adapter_audit', Path(__file__).parent.parent / 'scripts/audit-v3-installed-package.py')
-            audit = importlib.util.module_from_spec(spec); spec.loader.exec_module(audit)
-            with self.assertRaises((ValueError, audit.AuditError)): validate_runtime(sys.executable, 'shared', identity)
+            with self.assertRaises(Exception) as rejected:
+                validate_runtime(sys.executable, 'shared', identity)
+            # validate_runtime loads its own audit module instance, so the
+            # raised AuditError class object differs from a locally imported
+            # one; match on the type name.
+            self.assertTrue(isinstance(rejected.exception, ValueError)
+                            or type(rejected.exception).__name__ == 'AuditError',
+                            repr(rejected.exception))
         else:
             with self.assertRaises(ValueError): validate_runtime(sys.executable, 'shared', identity)
 
@@ -829,7 +837,8 @@ class AdapterContracts(unittest.TestCase):
         marker = self.root / 'compiler-commands.jsonl'
         wrapper.write_text('import json, os, sys\n'
             'with open(' + repr(str(marker)) + ', "a") as stream: stream.write(json.dumps(sys.argv[1:]) + "\\n")\n'
-            'argv = ' + repr(compiler) + '\nos.execvp(argv[0], argv + sys.argv[1:])\n')
+            'argv = ' + repr(compiler) + '\n'
+            'import subprocess\nraise SystemExit(subprocess.call(argv + sys.argv[1:]))\n')
         result = subprocess.run([sys.executable, str(Path(__file__).resolve()),
             'AdapterContracts.test_unused_selected_static_archive_cannot_supply_link_identity'],
             env=dict(os.environ, CXX=shlex.join([sys.executable, str(wrapper)])),
@@ -866,11 +875,12 @@ class AdapterContracts(unittest.TestCase):
         from package_commands import Commands
         from package_integration import compile_probe
         command = Commands(directory)
+        probe = directory / ('static.exe' if os.name == 'nt' else 'static')
         compiled = compile_probe(identity['compiler'], [unit], ['-I' + str(Path(identity['prefix']) / 'include')],
-            libraries, directory / 'static', command, os.environ, self.source,
+            libraries, probe, command, os.environ, self.source,
             Path(identity['build']), Path(identity['prefix']), False)
         commands = command.records
-        self.assertEqual(subprocess.run([str(directory / 'static')]).returncode, 2)
+        self.assertEqual(subprocess.run([str(probe)]).returncode, 2)
         identity['archive']['members']['test/installed/consumer.cpp'] = compiled['sources'][str(unit)]
         identity['package'] = {p: bench.artifact(p)['sha256'] for p in identity['package']}
         artifacts = {str(p): bench.artifact(p) for p in directory.iterdir() if p.is_file()}
@@ -885,8 +895,8 @@ class AdapterContracts(unittest.TestCase):
         # The same real consumer succeeds when the selected archive contributes.
         commands[1]['argv'].remove(libraries[0])
         subprocess.run(commands[1]['argv'], check=True, capture_output=True)
-        self.assertEqual(subprocess.run([str(directory / 'static')]).returncode, 1)
-        compiled['artifact_sha256'] = bench.artifact(directory / 'static')['sha256']
+        self.assertEqual(subprocess.run([str(probe)]).returncode, 1)
+        compiled['artifact_sha256'] = bench.artifact(probe)['sha256']
         artifacts = {str(p): bench.artifact(p) for p in directory.iterdir() if p.is_file()}
         if sdk:
             artifacts.update({path: bench.artifact(path) for path in compiler_sdk.artifact_paths(sdk)})

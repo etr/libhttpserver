@@ -1,4 +1,18 @@
 Version 3.0.0 - 2026-10-10
+	Clear the round-4 Windows residue (227/235): the WebSocket output
+		phase of the memory test re-saturates its parked watermark
+		before asserting admission stopped (the same idle-window loopback
+		absorption the HTTP phase hit), the cookie execution bind reads
+		the produced name.exe, the fuzz runner compares compile.sh under
+		the msys-to-native path translation its own compile.jsonl
+		receipts already carry, the last POSIX-script gate-runner
+		fixture skips with reason on Windows, the wrapper compiler
+		fixture replaces the Windows-absent os.execvp, the static
+		archive probe carries the platform .exe suffix, the PE-walker
+		rejection matches the audit error by type name (separate module
+		loads create distinct classes), and the SDK directory membership
+		compares file names because the msys2 interpreter preserves
+		input separator style in str(Path).
 	Port the first full Windows native make-check exposure (run
 		47289018867, 213/235) and the FreeBSD websocket e2e exposure
 		(232/235): the four operator-new-driven suites (hpack_primitives,

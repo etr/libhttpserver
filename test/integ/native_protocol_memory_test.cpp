@@ -335,6 +335,17 @@ void websocket_output() {
         return driver->usage().output_bytes >= 462 && std::chrono::steady_clock::now() - steady >= 20ms;
     }), "stalled peer stops WebSocket output admission");
     plateau(r, "WebSocket output", produce);
+    // The same idle-window absorption as the HTTP output phase: the parked
+    // CPU-sample window can drain the buffered output into peer kernel buffers
+    // that outlast the shrunken send buffers, so re-saturate to a steady
+    // watermark before asserting admission stopped.
+    steady = std::chrono::steady_clock::now();
+    check(until([&] {
+        auto before = messages; produce(1024);
+        if (messages != before) steady = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(1ms);
+        return driver->usage().output_bytes >= 462 && std::chrono::steady_clock::now() - steady >= 20ms;
+    }), "WebSocket output re-saturated after the parked window");
     check(session.try_send(h::websocket::message_kind::binary, data).disposition == h::websocket::send_disposition::backpressured,
           "WebSocket output admission stopped");
     std::string wire;

@@ -9,6 +9,16 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 BASH = 'bash'
+
+
+def native_args(argv):
+    """compile.sh records the bash-side argv, whose paths carry msys form
+    (/d/...) on Windows; the compiler itself received the converted native
+    form that compile.jsonl records, so translate before comparing."""
+    if os.name != 'nt':
+        return argv
+    import re
+    return [re.sub(r'(^|[=:-])/([A-Za-z])/', r'\1\2:/', arg) for arg in argv]
 if platform.system() == 'Windows':
     # CreateProcess searches System32 before PATH for an unqualified name;
     # resolve through PATH like scripts/lib/release_ci.py does.
@@ -144,7 +154,7 @@ output.chmod(0o755)
                 self.assertIn('-I' + str(config), arguments)
                 self.assertIn(str(ROOT / 'src/detail/http3_connection.cpp'), arguments)
                 self.assertEqual(arguments[-2:], ['-o', str(build / target / 'fuzz')])
-                self.assertEqual(shlex.split((build / target / 'compile.sh').read_text()),
+                self.assertEqual(native_args(shlex.split((build / target / 'compile.sh').read_text())),
                                  [str(compiler)] + arguments)
                 self.assertTrue((build / target / 'sources.list').is_file())
                 invocation = next(args for args in runs if args[0] == str(build / target / 'fuzz'))
@@ -158,7 +168,7 @@ output.chmod(0o755)
             self.assertNotIn('', head)
             self.assertIn('-fsanitize=fuzzer,address,undefined', head)
             self.assertEqual(head[-2:], ['-o', str(build / 'http1_head/fuzz')])
-            self.assertEqual(shlex.split((build / 'http1_head/compile.sh').read_text()),
+            self.assertEqual(native_args(shlex.split((build / 'http1_head/compile.sh').read_text())),
                              [str(compiler)] + head)
             self.assertEqual(len(builds), 4)  # Instrumentation probe and three selected targets.
 
@@ -202,7 +212,7 @@ output.chmod(0o755)
             self.assertEqual(arguments[start:start + 5],
                 ['-DQUIC_TLS_CALLBACKS_LIBFUZZER', '-I' + str(ROOT / 'test'), '-I' + str(config)] + cflags)
             self.assertEqual(arguments[-5:], libs + ['-o', str(build / 'quic_tls_callbacks/fuzz')])
-            self.assertEqual(shlex.split((build / 'quic_tls_callbacks/compile.sh').read_text()),
+            self.assertEqual(native_args(shlex.split((build / 'quic_tls_callbacks/compile.sh').read_text())),
                              [str(compiler)] + arguments)
             self.assertEqual((build / 'quic_tls_callbacks/provider.log').read_text().splitlines(), cflags + libs)
 

@@ -298,8 +298,11 @@ class Receipts(unittest.TestCase):
         command = self.receipt['commands'][-1]
         command.update(argv=[str(binary)], cwd=str(binary.parent))
         (self.root / command['log']).write_text(result.stdout)
-        actual = binary.parent / '.libs' / binary.name
-        self.bind_execution(command, actual if actual.is_file() else binary, 'http_cookie')
+        # The run above resolves through CreateProcess, but a mingw '-o name'
+        # link produces name.exe; byte-binding needs the produced file itself.
+        bound = binary if binary.is_file() else Path(str(binary) + '.exe')
+        actual = bound.parent / '.libs' / bound.name
+        self.bind_execution(command, actual if actual.is_file() else bound, 'http_cookie')
         self.inventory['capabilities'][-1]['tests'] = [
             {'suite': 'http_cookie', 'name': name, 'kind': 'semantic'} for name in names]
         self.receipt['supporting'] = [{'id': name, 'command': 'families', 'suite': 'http_cookie',

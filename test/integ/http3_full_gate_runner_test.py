@@ -331,6 +331,7 @@ class FullGateContracts(unittest.TestCase):
             with self.assertRaisesRegex(self.gate.GateFailure, r'C\+\+20'):
                 self.gate.build_configuration(build, False, False)
 
+    @unittest.skipIf(os.name == 'nt', 'the fake native suite and its Makefile fixtures are POSIX executable scripts and test(1) bodies')
     def test_reusing_configured_build_preserves_prior_build_evidence(self):
         with tempfile.TemporaryDirectory() as tmp:
             build = Path(tmp) / 'build'
