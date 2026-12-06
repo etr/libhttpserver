@@ -144,9 +144,12 @@ int main() {
     h::server::server_options options;
     h::server::listener_options listener; listener.address = "127.0.0.1";
     options.add_listener(listener); options.concurrency().workers = 2;
-    // Four live sessions cover the three-peer isolation case and one retiring
-    // predecessor. These are storage charges, not logical queue allowances.
-    constexpr std::size_t sessions = 4, message = 1048576, output = message + 10;
+    // Five live sessions cover the three-peer isolation case and two retiring
+    // predecessors: on a loaded runner the isolation upgrades can arrive while
+    // two predecessor sessions still hold their storage charges (the two
+    // darwin isolation refusals), so the margin budgets that lag. These are
+    // storage charges, not logical queue allowances.
+    constexpr std::size_t sessions = 5, message = 1048576, output = message + 10;
     constexpr std::size_t input_storage = 5 * message + 16384 + 4096 + 256;
     constexpr std::size_t output_storage = 4 * output + 4096 + (8192 + 256) * 4;
     options.budgets().set(h::server::resource::body_buffer_bytes, sessions * input_storage);

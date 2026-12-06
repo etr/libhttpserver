@@ -293,6 +293,28 @@ blocks.
   must keep the expiry budget comfortably larger than the longest
   handler park they expect to survive.
 
+### `native_websocket_fixture.cpp` — isolation-case session-storage margin (all platforms)
+
+- **Symptom**: the e2e `isolation_case` failed with a complete non-101
+  HTTP response on one of its three simultaneous upgrades (the assert
+  fired without the `EOF before handshake` inner raise): 2026-12-06,
+  run 47617146546 tls-no lane and the attempt-2 rerun tls-yes lane,
+  with passes interleaved on the same runner.
+- **Root cause**: an upgrade refused by the shared-storage admission
+  (`connection_engine_websocket.cpp`) makes the fixture emit a complete
+  error response (its refusal path), which the client reads as a
+  non-101 head. The fixture budgeted "three-peer isolation + one
+  retiring predecessor": on a loaded 2-worker -O0 runner, two
+  predecessor sessions can still hold their ws/body/response charges
+  when the three isolation upgrades reserve, so the shared message
+  budget is exhausted and the server correctly refuses.
+- **Repair in force**: the fixture budget grows to five live sessions
+  (three isolation + two retiring predecessors), keeping the charge per
+  session and every client assertion unchanged. A watchdog expiry
+  synthesizes no response at all (`enforce_timeout`), so a future
+  non-101 head failure is still an upgrade refusal, and the failing
+  assert now names the route and reprs the received head.
+
 ### `native_websocket_client.py` — fixture spawn on Windows
 
 - **Symptom**: the e2e timed out waiting for the fixture's READY line
