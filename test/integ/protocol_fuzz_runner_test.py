@@ -11,28 +11,43 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 BASH = 'bash'
 
 
-def native_args(argv):
+def native_compile_argv(tokens):
     """compile.sh records the bash-side argv: script-derived paths carry msys
-    form (/d/...) on Windows, while user-supplied arguments are recorded
-    verbatim in the native form compile.jsonl shows. Translate only the
-    leading msys drive form (drive letter uppercased, like the msys exec
-    conversion produces) and never touch an argument that already carries a
-    native drive path."""
+    form on Windows -- both the drive spelling (/d/...) and mount spellings
+    (/tmp/... for directories under an msys mount such as the root tmp, which
+    is how bash pwd canonicalizes the build directory) -- while user-supplied
+    arguments stay verbatim in the native form the exec conversion and
+    compile.jsonl show. Resolve every bash-side path token through the same
+    bash (cygpath), then compare paths separator- and case-insensitively."""
+    if os.name != 'nt':
+        return tokens
+    import re
+    paths = []
+    for token in tokens:
+        match = re.match(r'^(-[A-Za-z])?(/.+)$', token)
+        if match:
+            paths.append(match.group(2))
+    resolved = subprocess.run([BASH, '-c', 'for path; do cygpath -w "$path"; done',
+        'cygpath', *paths], capture_output=True, text=True, timeout=10)
+    assert resolved.returncode == 0, resolved.stderr
+    spelling = dict(zip(paths, resolved.stdout.splitlines()))
+    comparable = []
+    for token in tokens:
+        match = re.match(r'^(-[A-Za-z])?(/.+)$', token)
+        if match is None:
+            comparable.append(os.path.normcase(os.path.normpath(token)))
+        else:
+            text = (match.group(1) or '') + spelling[match.group(2)]
+            comparable.append(os.path.normcase(os.path.normpath(text)))
+    return comparable
+
+
+def windows_comparable(argv):
+    """The compile.jsonl side of the comparison already carries the native
+    form; normalize it with the same rule so both representations meet."""
     if os.name != 'nt':
         return argv
-    import re
-    translated = []
-    for argument in argv:
-        if re.search(r'[A-Za-z]:/', argument):
-            translated.append(argument)
-            continue
-        match = re.search(r'(^|[A-Za-z=:])/([A-Za-z])(?=/)', argument)
-        if match is None:
-            translated.append(argument)
-            continue
-        translated.append(argument[:match.start()] + match.group(1)
-            + match.group(2).upper() + ':' + argument[match.end():])
-    return translated
+    return [os.path.normcase(os.path.normpath(a)) for a in argv]
 if platform.system() == 'Windows':
     # CreateProcess searches System32 before PATH for an unqualified name;
     # resolve through PATH like scripts/lib/release_ci.py does.
@@ -168,8 +183,8 @@ output.chmod(0o755)
                 self.assertIn('-I' + str(config), arguments)
                 self.assertIn(str(ROOT / 'src/detail/http3_connection.cpp'), arguments)
                 self.assertEqual(arguments[-2:], ['-o', str(build / target / 'fuzz')])
-                self.assertEqual(native_args(shlex.split((build / target / 'compile.sh').read_text())),
-                                 [str(compiler)] + arguments)
+                self.assertEqual(native_compile_argv(shlex.split((build / target / 'compile.sh').read_text())),
+                                 windows_comparable([str(compiler)] + arguments))
                 self.assertTrue((build / target / 'sources.list').is_file())
                 invocation = next(args for args in runs if args[0] == str(build / target / 'fuzz'))
                 for flag in ('-runs=9', '-max_total_time=2', '-timeout=5', '-rss_limit_mb=512',
@@ -182,8 +197,8 @@ output.chmod(0o755)
             self.assertNotIn('', head)
             self.assertIn('-fsanitize=fuzzer,address,undefined', head)
             self.assertEqual(head[-2:], ['-o', str(build / 'http1_head/fuzz')])
-            self.assertEqual(native_args(shlex.split((build / 'http1_head/compile.sh').read_text())),
-                             [str(compiler)] + head)
+            self.assertEqual(native_compile_argv(shlex.split((build / 'http1_head/compile.sh').read_text())),
+                             windows_comparable([str(compiler)] + head))
             self.assertEqual(len(builds), 4)  # Instrumentation probe and three selected targets.
 
     def test_callback_provider_arguments_preserve_boundaries_and_link_order(self):
@@ -226,8 +241,8 @@ output.chmod(0o755)
             self.assertEqual(arguments[start:start + 5],
                 ['-DQUIC_TLS_CALLBACKS_LIBFUZZER', '-I' + str(ROOT / 'test'), '-I' + str(config)] + cflags)
             self.assertEqual(arguments[-5:], libs + ['-o', str(build / 'quic_tls_callbacks/fuzz')])
-            self.assertEqual(native_args(shlex.split((build / 'quic_tls_callbacks/compile.sh').read_text())),
-                             [str(compiler)] + arguments)
+            self.assertEqual(native_compile_argv(shlex.split((build / 'quic_tls_callbacks/compile.sh').read_text())),
+                             windows_comparable([str(compiler)] + arguments))
             self.assertEqual((build / 'quic_tls_callbacks/provider.log').read_text().splitlines(), cflags + libs)
 
     def test_seed_and_corpus_arguments_reject_invalid_inputs_before_compilation(self):

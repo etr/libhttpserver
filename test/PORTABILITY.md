@@ -269,6 +269,30 @@ blocks.
   still fails the suite; everything after the 101 is never retried.
   New per-connection churn loops should route through the same helper.
 
+### `native_websocket_client.py` — the DRAIN-LATE hard-stop race (all platforms)
+
+- **Symptom**: the DRAIN-LATE case failed with "unexpected EOF" while
+  reading the last four bytes of the in-flight `/slow` response
+  ("drain truncated in-flight HTTP") on the loaded darwin acceptance
+  runner (2026-12-06, run 47607225296), with the same test green on the
+  four preceding rounds.
+- **Root cause**: DRAIN-LATE expires by design — the client never
+  answers the server Close — and the drain-scope expiry cancel hook
+  stops every listener (`server.cpp` `begin_drain`), hard-closing the
+  in-flight `/slow` connection. The scenario passes only when the
+  response body (flushed after the handler's 100 ms park) reaches the
+  client's receive buffer before that hard stop; a loaded -O0 -g
+  runner can surface the 100 ms resume after the 250 ms expiry, and
+  the truncation is then the server behaving to its configuration.
+- **Repair in force**: only the DRAIN-LATE budget widens (250 ms →
+  1500 ms, still inside the client's 3 s transport-close window), so
+  the body flush has ~1.4 s of scheduling headroom before the designed
+  hard stop. DRAIN completes its handshake and DRAIN-DROP drops its
+  ticket, so both keep the tight budget; every client assertion is
+  unchanged. Scenarios asserting in-flight completion across a drain
+  must keep the expiry budget comfortably larger than the longest
+  handler park they expect to survive.
+
 ### `native_websocket_client.py` — fixture spawn on Windows
 
 - **Symptom**: the e2e timed out waiting for the fixture's READY line

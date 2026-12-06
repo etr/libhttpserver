@@ -211,7 +211,17 @@ int main() {
     while (std::getline(std::cin, command)) {
         if (command == "STOP") break;
         if (command == "DRAIN" || command == "DRAIN-DROP" || command == "DRAIN-LATE") {
-            auto begun = server.begin_drain(std::chrono::milliseconds(250), ticket);
+            // DRAIN-LATE expires by design (the client never answers the
+            // server Close), and the drain-scope expiry cancel hook stops
+            // every listener, truncating the in-flight /slow response. The
+            // body flush must precede that hard stop by a margin that
+            // tolerates loaded-runner scheduling of the 100ms park (2026-12-06
+            // darwin acceptance, drain truncated in-flight HTTP): only the
+            // expiry-bound budget widens to 1500ms, still inside the client's
+            // 3s transport-close window. DRAIN completes its handshake and
+            // DRAIN-DROP drops its ticket, so they keep the tight budget.
+            auto begun = server.begin_drain(
+                std::chrono::milliseconds(command == "DRAIN-LATE" ? 1500 : 250), ticket);
             if (!begun.ok()) {
                 failed = true;
                 break;
