@@ -15,20 +15,22 @@
 // MinGW's <stdlib.h> does not declare POSIX setenv/unsetenv; the CRT
 // _putenv("VAR=value") / _putenv("VAR=") pair sets and removes variables
 // (the debug_dump_request_body fixtures' established env pattern). The
+// helpers take std::string because path::c_str() widens to const wchar_t*
+// on Windows while these CRT/stat calls take narrow characters. The
 // interop-mode and keylog-path environment mutations all go through these.
 #ifdef _WIN32
-void interop_setenv(const char* name, const char* value) {
-    _putenv((std::string(name) + '=' + value).c_str());
+void interop_setenv(const std::string& name, const std::string& value) {
+    _putenv((name + '=' + value).c_str());
 }
-void interop_unsetenv(const char* name) {
-    _putenv((std::string(name) + '=').c_str());
+void interop_unsetenv(const std::string& name) {
+    _putenv((name + '=').c_str());
 }
 #else
-void interop_setenv(const char* name, const char* value) {
-    ::setenv(name, value, 1);
+void interop_setenv(const std::string& name, const std::string& value) {
+    ::setenv(name.c_str(), value.c_str(), 1);
 }
-void interop_unsetenv(const char* name) {
-    ::unsetenv(name);
+void interop_unsetenv(const std::string& name) {
+    ::unsetenv(name.c_str());
 }
 #endif
 
@@ -39,7 +41,7 @@ LT_END_SUITE(interop_tls_suite)
 LT_BEGIN_AUTO_TEST(interop_tls_suite, exact_hq_offer_and_explicit_secret_export)
     const auto path = std::filesystem::temp_directory_path() / "task163-tls.keys";
     std::filesystem::remove(path);
-    interop_setenv("SSLKEYLOGFILE", path.c_str());
+    interop_setenv("SSLKEYLOGFILE", path.string());
     interop_unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
     hd::tls_credentials_registry registry;
     auto config = quic_test::credentials();
@@ -59,7 +61,7 @@ LT_BEGIN_AUTO_TEST(interop_tls_suite, exact_hq_offer_and_explicit_secret_export)
     LT_CHECK(material.find("SERVER_TRAFFIC_SECRET_0 ") != std::string::npos);
     LT_CHECK(material.find("CLIENT_HANDSHAKE_TRAFFIC_SECRET ") != std::string::npos);
     struct stat mode{};
-    LT_ASSERT(stat(path.c_str(), &mode) == 0);
+    LT_ASSERT(stat(path.string().c_str(), &mode) == 0);
     LT_CHECK((mode.st_mode & 0777) == 0600);
     for (const auto& offers : std::vector<std::vector<std::string>>{{}, {"h2"}, {"hq"}}) {
         quic_test::connection rejected(registry.acquire()->select_default(), quic_test::client_context(), "a.example", offers);
@@ -126,7 +128,7 @@ LT_BEGIN_AUTO_TEST(interop_tls_suite, secret_export_rejects_symlinks_and_fails_c
     LT_SKIP_IF(static_cast<bool>(symlink_ec),
                "symlink fixtures need symlink privileges; refusal evidence is POSIX-owned");
     interop_setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1");
-    interop_setenv("SSLKEYLOGFILE", path.c_str());
+    interop_setenv("SSLKEYLOGFILE", path.string());
     hd::tls_credentials_registry registry;
     auto config = quic_test::credentials();
     config.hosts[0].alpn = {"hq-interop"};
