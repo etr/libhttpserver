@@ -12,13 +12,27 @@ BASH = 'bash'
 
 
 def native_args(argv):
-    """compile.sh records the bash-side argv, whose paths carry msys form
-    (/d/...) on Windows; the compiler itself received the converted native
-    form that compile.jsonl records, so translate before comparing."""
+    """compile.sh records the bash-side argv: script-derived paths carry msys
+    form (/d/...) on Windows, while user-supplied arguments are recorded
+    verbatim in the native form compile.jsonl shows. Translate only the
+    leading msys drive form (drive letter uppercased, like the msys exec
+    conversion produces) and never touch an argument that already carries a
+    native drive path."""
     if os.name != 'nt':
         return argv
     import re
-    return [re.sub(r'(^|[=:-])/([A-Za-z])/', r'\1\2:/', arg) for arg in argv]
+    translated = []
+    for argument in argv:
+        if re.search(r'[A-Za-z]:/', argument):
+            translated.append(argument)
+            continue
+        match = re.search(r'(^|[A-Za-z=:])/([A-Za-z])(?=/)', argument)
+        if match is None:
+            translated.append(argument)
+            continue
+        translated.append(argument[:match.start()] + match.group(1)
+            + match.group(2).upper() + ':' + argument[match.end():])
+    return translated
 if platform.system() == 'Windows':
     # CreateProcess searches System32 before PATH for an unqualified name;
     # resolve through PATH like scripts/lib/release_ci.py does.
@@ -250,9 +264,24 @@ output.chmod(0o755)
                 self.assertIn(fixture.read_bytes(), inputs)
             reproduction = (build / 'http1_head/reproduce.sh').read_text()
             self.assertIn('-seed=987', reproduction)
-            self.assertIn(str(corpus / 'http1_head'), reproduction)
+            if os.name != 'nt':
+                self.assertIn(str(corpus / 'http1_head'), reproduction)
+            else:
+                # reproduce.sh records the bash-side command, whose paths
+                # carry msys form (/tmp/..., /d/...) on Windows; resolve the
+                # recorded paths through the same bash before comparing.
+                import shlex
+                recorded = [token for token in shlex.split(reproduction) if token.startswith('/')]
+                resolved = subprocess.run([BASH, '-c', 'for path; do cygpath -w "$path"; done',
+                    'cygpath', *recorded], capture_output=True, text=True, timeout=10)
+                self.assertEqual(resolved.returncode, 0, resolved.stderr)
+                self.assertIn(os.path.normcase(os.path.normpath(str(corpus / 'http1_head'))),
+                    [os.path.normcase(os.path.normpath(line)) for line in resolved.stdout.splitlines()])
             restored.unlink()
-            restored.symlink_to(ROOT / 'configure.ac')
+            try:
+                restored.symlink_to(ROOT / 'configure.ac')
+            except OSError:
+                self.skipTest('symlink creation unavailable on this platform')
             bad = subprocess.run([BASH, str(ROOT / 'scripts/run-v3-protocol-fuzz.sh'),
                 '--build-dir', str(location / 'bad'), '--compiler', str(compiler),
                 '--targets', 'http1_head', '--corpus-dir', str(corpus)],

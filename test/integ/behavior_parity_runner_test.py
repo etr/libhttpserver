@@ -296,13 +296,14 @@ class Receipts(unittest.TestCase):
                  'render_guard_rejects_cr_in_parsed_value')
         self.assertTrue(set(names).issubset(AUDIT.executed_tests(result.stdout)))
         command = self.receipt['commands'][-1]
-        command.update(argv=[str(binary)], cwd=str(binary.parent))
+        # The run above resolves through CreateProcess, and a mingw '-o name'
+        # link produces name.exe; record and byte-bind the file that ran.
+        executed = binary if binary.is_file() else Path(str(binary) + '.exe')
+        witness = executed.parent / '.libs' / executed.name
+        witness = witness if witness.is_file() else executed
+        command.update(argv=[str(witness)], cwd=str(binary.parent))
         (self.root / command['log']).write_text(result.stdout)
-        # The run above resolves through CreateProcess, but a mingw '-o name'
-        # link produces name.exe; byte-binding needs the produced file itself.
-        bound = binary if binary.is_file() else Path(str(binary) + '.exe')
-        actual = bound.parent / '.libs' / bound.name
-        self.bind_execution(command, actual if actual.is_file() else bound, 'http_cookie')
+        self.bind_execution(command, witness, 'http_cookie')
         self.inventory['capabilities'][-1]['tests'] = [
             {'suite': 'http_cookie', 'name': name, 'kind': 'semantic'} for name in names]
         self.receipt['supporting'] = [{'id': name, 'command': 'families', 'suite': 'http_cookie',

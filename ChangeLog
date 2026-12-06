@@ -1,4 +1,18 @@
 Version 3.0.0 - 2026-10-10
+	Clear the round-5 Windows residue (230/235): the behavior-parity
+		receipt audit resolves the platform executable suffix so a
+		Windows supporting-test record can match the file CreateProcess
+		actually executed (mingw '-o name' links produce name.exe), and
+		the cookie witness records and byte-binds that same file; the
+		fuzz runner writes sources.list through write_bytes because a
+		native Windows python3 turns a text-mode stdout redirect into
+		CRLF and left \r on every recorded source path, the compile.sh
+		translation uppercases the msys drive letter, translates the
+		-I-prefix flag form, and leaves arguments that already carry a
+		native drive path untouched, the reproduce.sh corpus assertion
+		resolves the bash-side msys paths through the same cygpath the
+		runner used, and the corpus symlink negative test skips with
+		reason where symlink creation is unavailable.
 	Clear the round-4 Windows residue (227/235): the WebSocket output
 		phase of the memory test re-saturates its parked watermark
 		before asserting admission stopped (the same idle-window loopback
