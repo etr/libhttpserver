@@ -154,11 +154,12 @@ def download(args):
     endpoint='repos/'+expected['repository']+'/actions/artifacts/'+args.artifact_id
     metadata=json.loads(subprocess.check_output(['gh','api',endpoint],text=True))
     run=json.loads(subprocess.check_output(['gh','api','repos/'+expected['repository']+'/actions/runs/'+expected['run_id']+'/attempts/'+expected['run_attempt']],text=True))
+    run_origin=json.loads(subprocess.check_output(['gh','api','repos/'+expected['repository']+'/actions/runs/'+expected['run_id']],text=True))
     archive=args.output.parent/('artifact-'+args.artifact_id+'.zip')
     with archive.open('xb') as output:
         subprocess.run(['gh','api',endpoint+'/zip'],stdout=output,check=True)
     digest=args.digest if args.digest.startswith('sha256:') else 'sha256:'+args.digest
-    verify_download(archive,metadata,run,expected,digest,args.output)
+    verify_download(archive,metadata,run,run_origin['created_at'],expected,digest,args.output)
 
 
 def main():

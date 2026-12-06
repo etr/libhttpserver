@@ -1,4 +1,12 @@
 Version 3.0.0 - 2026-10-10
+	Anchor the selected-archive freshness check to the run-level
+		original creation time instead of the attempt-scoped
+		run_started_at (verified against both attempts of run
+		47593684692), because a --failed rerun legitimately re-consumes
+		the digest-pinned attempt-1 artifact and the attempt comparison
+		rejected every rerun at the download step; the artifact ID, run,
+		head-SHA and digest pins are unchanged and the acceptance still
+		rejects anything created before the run itself.
 	Clear the round-5 Windows residue (230/235): the behavior-parity
 		receipt audit resolves the platform executable suffix so a
 		Windows supporting-test record can match the file CreateProcess
