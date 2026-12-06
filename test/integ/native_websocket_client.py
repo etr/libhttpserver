@@ -337,7 +337,9 @@ def isolation_case(port):
     try:
         for peer, path in [(one, '/echo'), (two, '/echo'), (failing, '/app-close')]:
             peer.socket.sendall(request(path))
-            assert peer.head().startswith(b'HTTP/1.1 101 ')
+            head = peer.head()
+            assert head.startswith(b'HTTP/1.1 101 '), \
+                'upgrade on ' + path + ' answered ' + repr(head[:200])
         assert failing.receive() == (8, b'\x03\xe8local')
         assert failing.socket.recv(1) == b''
         for peer, payload in [(one, b'first alive'), (two, b'second alive')]:

@@ -11,6 +11,27 @@
 #include "./quic_owner_peer.hpp"
 #include "test/support/http3_network_owner.hpp"
 #include "./littletest.hpp"
+
+// MinGW's <stdlib.h> does not declare POSIX setenv/unsetenv; the CRT
+// _putenv("VAR=value") / _putenv("VAR=") pair sets and removes variables
+// (the debug_dump_request_body fixtures' established env pattern). The
+// interop-mode and keylog-path environment mutations all go through these.
+#ifdef _WIN32
+void interop_setenv(const char* name, const char* value) {
+    _putenv((std::string(name) + '=' + value).c_str());
+}
+void interop_unsetenv(const char* name) {
+    _putenv((std::string(name) + '=').c_str());
+}
+#else
+void interop_setenv(const char* name, const char* value) {
+    ::setenv(name, value, 1);
+}
+void interop_unsetenv(const char* name) {
+    ::unsetenv(name);
+}
+#endif
+
 LT_BEGIN_SUITE(interop_tls_suite)
     void set_up() {}
     void tear_down() {}
@@ -18,8 +39,8 @@ LT_END_SUITE(interop_tls_suite)
 LT_BEGIN_AUTO_TEST(interop_tls_suite, exact_hq_offer_and_explicit_secret_export)
     const auto path = std::filesystem::temp_directory_path() / "task163-tls.keys";
     std::filesystem::remove(path);
-    setenv("SSLKEYLOGFILE", path.c_str(), 1);
-    unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
+    interop_setenv("SSLKEYLOGFILE", path.c_str());
+    interop_unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
     hd::tls_credentials_registry registry;
     auto config = quic_test::credentials();
     config.hosts[0].alpn = {"hq-interop"};
@@ -27,7 +48,7 @@ LT_BEGIN_AUTO_TEST(interop_tls_suite, exact_hq_offer_and_explicit_secret_export)
     quic_test::connection disabled(registry.acquire()->select_default(), quic_test::client_context(), "a.example", {"hq-interop"});
     LT_CHECK(!disabled.connect());
     LT_CHECK(!std::filesystem::exists(path));
-    setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1", 1);
+    interop_setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1");
     quic_test::connection enabled(registry.acquire()->select_default(), quic_test::client_context(), "a.example", {"hq-interop"});
     LT_ASSERT(enabled.connect());
     LT_CHECK(enabled.client.alpn() == "hq-interop");
@@ -44,12 +65,12 @@ LT_BEGIN_AUTO_TEST(interop_tls_suite, exact_hq_offer_and_explicit_secret_export)
         quic_test::connection rejected(registry.acquire()->select_default(), quic_test::client_context(), "a.example", offers);
         LT_CHECK(!rejected.connect());
     }
-    unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
-    unsetenv("SSLKEYLOGFILE");
+    interop_unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
+    interop_unsetenv("SSLKEYLOGFILE");
     std::filesystem::remove(path);
 LT_END_AUTO_TEST(exact_hq_offer_and_explicit_secret_export)
 LT_BEGIN_AUTO_TEST(interop_tls_suite, partial_initial_keeps_file_pump_parked_before_negotiated_flow)
-    setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1", 1);
+    interop_setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1");
     hd::tls_credentials_registry registry;
     auto config = quic_test::credentials();
     config.hosts[0].alpn = {"hq-interop"};
@@ -89,7 +110,7 @@ LT_BEGIN_AUTO_TEST(interop_tls_suite, partial_initial_keeps_file_pump_parked_bef
     owner.tick(h3net::clock_type::now());
     LT_CHECK(owner.failure().empty());
     LT_CHECK(!owner.connected());
-    unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
+    interop_unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
 LT_END_AUTO_TEST(partial_initial_keeps_file_pump_parked_before_negotiated_flow)
 LT_BEGIN_AUTO_TEST(interop_tls_suite, secret_export_rejects_symlinks_and_fails_closed_at_size_bound)
     const auto root = std::filesystem::temp_directory_path() / "task163-keylog-bound";
@@ -104,8 +125,8 @@ LT_BEGIN_AUTO_TEST(interop_tls_suite, secret_export_rejects_symlinks_and_fails_c
     std::filesystem::create_symlink(destination, path, symlink_ec);
     LT_SKIP_IF(static_cast<bool>(symlink_ec),
                "symlink fixtures need symlink privileges; refusal evidence is POSIX-owned");
-    setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1", 1);
-    setenv("SSLKEYLOGFILE", path.c_str(), 1);
+    interop_setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1");
+    interop_setenv("SSLKEYLOGFILE", path.c_str());
     hd::tls_credentials_registry registry;
     auto config = quic_test::credentials();
     config.hosts[0].alpn = {"hq-interop"};
@@ -123,12 +144,12 @@ LT_BEGIN_AUTO_TEST(interop_tls_suite, secret_export_rejects_symlinks_and_fails_c
     quic_test::connection full(registry.acquire()->select_default(), quic_test::client_context(), "a.example", {"hq-interop"});
     LT_CHECK(!full.connect());
     LT_CHECK(std::filesystem::file_size(path) == 1048576);
-    unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
-    unsetenv("SSLKEYLOGFILE");
+    interop_unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
+    interop_unsetenv("SSLKEYLOGFILE");
     std::filesystem::remove_all(root);
 LT_END_AUTO_TEST(secret_export_rejects_symlinks_and_fails_closed_at_size_bound)
 LT_BEGIN_AUTO_TEST(interop_tls_suite, hq_empty_peer_cid_rebinding_after_server_cid_rotation)
-    setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1", 1);
+    interop_setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1");
     const auto root = std::filesystem::temp_directory_path() / "task173-hq-cid-rebind";
     std::filesystem::create_directories(root);
     const std::string content(65536, 'x');
@@ -192,7 +213,7 @@ LT_BEGIN_AUTO_TEST(interop_tls_suite, hq_empty_peer_cid_rebinding_after_server_c
     }
     LT_CHECK(f.server->failure().empty());
     std::filesystem::remove_all(root);
-    unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
+    interop_unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
 LT_END_AUTO_TEST(hq_empty_peer_cid_rebinding_after_server_cid_rotation)
 LT_BEGIN_AUTO_TEST_ENV()
     AUTORUN_TESTS()
