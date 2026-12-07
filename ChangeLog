@@ -1,4 +1,7 @@
 Version 3.0.0 - 2026-10-10
+	Fold drive-form platform catalog keys to one canonical spelling so
+		Windows lookups stay case-insensitive across producer casings
+		(a retained PATHEXT spelling versus the resolved on-disk form).
 	Retry the installed public H2 Node witness once when it exits with
 		the silent Windows fail-fast signature (0xC0000409, no output)
 		that three retained CI rounds recorded against healthy sibling

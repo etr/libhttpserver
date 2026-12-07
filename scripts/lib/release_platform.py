@@ -41,7 +41,13 @@ def record(path):
 
 def logical_key(value):
     windows = PureWindowsPath(str(value))
-    return posixpath.normpath(windows.as_posix() if windows.drive else str(value))
+    if windows.drive:
+        # Windows path identity is case-insensitive: one folded spelling
+        # keeps catalog lookups independent of producer casing (a retained
+        # shutil.which PATHEXT form versus the resolved on-disk form — the
+        # round-11 Windows acceptance catalog miss on node.exe).
+        return posixpath.normpath(windows.as_posix()).casefold()
+    return posixpath.normpath(str(value))
 
 
 def provenance_path(value):

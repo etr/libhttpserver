@@ -64,6 +64,21 @@ class PlatformBundles(unittest.TestCase):
             resolver=module.Catalog(retained)
             self.assertEqual(resolver.path('C:\\native/matrix/../matrix/log').read_text(),'native Windows bytes')
 
+    def test_windows_catalog_lookup_folds_producer_casing(self):
+        module=self.module()
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); original=root/'log'; original.write_text('native Windows bytes')
+            retained=root/'bundle'; module.retain(retained,'Windows',{'id':'Windows'},[original])
+            catalog=json.loads((retained/'catalog.json').read_text())
+            # The round-11 Windows acceptance retained shutil.which's PATHEXT
+            # spelling (node.EXE) while gate.artifact recorded the resolved
+            # on-disk casing (node.exe): Windows path identity is
+            # case-insensitive, so the lookup must fold drive-form keys.
+            record=catalog['paths'].pop(str(original)); catalog['paths']['C:/tools/node/24.15.0/x64/node.EXE']=record
+            (retained/'catalog.json').write_text(json.dumps(catalog))
+            resolver=module.Catalog(retained)
+            self.assertEqual(resolver.path('C:/tools/node/24.15.0/x64/node.exe').read_text(),'native Windows bytes')
+
     def test_provider_client_and_dependency_records_require_retained_original_bytes(self):
         module=self.module()
         import hashlib
