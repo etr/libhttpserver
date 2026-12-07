@@ -1,4 +1,13 @@
 Version 3.0.0 - 2026-10-10
+	Ring the external-loop wake doorbell before closing a hung-up
+		connection's descriptor, and close it outside the backend
+		mutex: the close of a descriptor a host loop is currently
+		polling blocks until that poll returns (observed ~10s on a
+		loaded darwin runner), and issuing it under the backend mutex
+		stalled every other driver caller behind it.
+	Name where an external HTTP/1 fixture's header deadline stopped
+		being honored (timer never armed vs swept but never enforced
+		vs dispatch failure) in one failure-path diagnostic line.
 	Fold drive-form platform catalog keys to one canonical spelling so
 		Windows lookups stay case-insensitive across producer casings
 		(a retained PATHEXT spelling versus the resolved on-disk form).
