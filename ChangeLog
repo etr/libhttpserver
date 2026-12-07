@@ -1,4 +1,12 @@
 Version 3.0.0 - 2026-10-10
+	Retry the installed public H2 Node witness once when it exits with
+		the silent Windows fail-fast signature (0xC0000409, no output)
+		that three retained CI rounds recorded against healthy sibling
+		runs, and ask Node for a fatal-error report in the retained
+		evidence.
+	Close the interop keylog test's peers before removing the keylog
+		file (Windows refuses to delete an open file) and keep the
+		0600 permission assertion POSIX-owned.
 	Anchor the selected-archive freshness check to the run-level
 		original creation time instead of the attempt-scoped
 		run_started_at (verified against both attempts of run

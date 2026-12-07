@@ -47,25 +47,35 @@ LT_BEGIN_AUTO_TEST(interop_tls_suite, exact_hq_offer_and_explicit_secret_export)
     auto config = quic_test::credentials();
     config.hosts[0].alpn = {"hq-interop"};
     LT_ASSERT(registry.replace(config).ok());
-    quic_test::connection disabled(registry.acquire()->select_default(), quic_test::client_context(), "a.example", {"hq-interop"});
-    LT_CHECK(!disabled.connect());
-    LT_CHECK(!std::filesystem::exists(path));
-    interop_setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1");
-    quic_test::connection enabled(registry.acquire()->select_default(), quic_test::client_context(), "a.example", {"hq-interop"});
-    LT_ASSERT(enabled.connect());
-    LT_CHECK(enabled.client.alpn() == "hq-interop");
-    LT_CHECK(enabled.server.negotiated_protocol() == hd::tls_negotiated_protocol::other);
-    LT_CHECK(enabled.client.early_secrets == 0);
-    std::ifstream keys(path);
-    const std::string material{std::istreambuf_iterator<char>(keys), {}};
-    LT_CHECK(material.find("SERVER_TRAFFIC_SECRET_0 ") != std::string::npos);
-    LT_CHECK(material.find("CLIENT_HANDSHAKE_TRAFFIC_SECRET ") != std::string::npos);
-    struct stat mode{};
-    LT_ASSERT(stat(path.string().c_str(), &mode) == 0);
-    LT_CHECK((mode.st_mode & 0777) == 0600);
-    for (const auto& offers : std::vector<std::vector<std::string>>{{}, {"h2"}, {"hq"}}) {
-        quic_test::connection rejected(registry.acquire()->select_default(), quic_test::client_context(), "a.example", offers);
-        LT_CHECK(!rejected.connect());
+    {
+        // The scope retires every peer's keylog handle before the trailing
+        // remove. POSIX unlinks open files; Windows refuses DeleteFile on a
+        // file another handle still owns (the round-10 tls-yes sharing
+        // violation), and each session's keylog fd only closes in ~impl.
+        quic_test::connection disabled(registry.acquire()->select_default(), quic_test::client_context(), "a.example", {"hq-interop"});
+        LT_CHECK(!disabled.connect());
+        LT_CHECK(!std::filesystem::exists(path));
+        interop_setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1");
+        quic_test::connection enabled(registry.acquire()->select_default(), quic_test::client_context(), "a.example", {"hq-interop"});
+        LT_ASSERT(enabled.connect());
+        LT_CHECK(enabled.client.alpn() == "hq-interop");
+        LT_CHECK(enabled.server.negotiated_protocol() == hd::tls_negotiated_protocol::other);
+        LT_CHECK(enabled.client.early_secrets == 0);
+        std::ifstream keys(path);
+        const std::string material{std::istreambuf_iterator<char>(keys), {}};
+        LT_CHECK(material.find("SERVER_TRAFFIC_SECRET_0 ") != std::string::npos);
+        LT_CHECK(material.find("CLIENT_HANDSHAKE_TRAFFIC_SECRET ") != std::string::npos);
+        struct stat mode{};
+        LT_ASSERT(stat(path.string().c_str(), &mode) == 0);
+        // The 0600 assertion is POSIX-owned: Windows stat reports CRT/overlay
+        // mode bits without the POSIX permission semantic (round-10 failure).
+#ifndef _WIN32
+        LT_CHECK((mode.st_mode & 0777) == 0600);
+#endif
+        for (const auto& offers : std::vector<std::vector<std::string>>{{}, {"h2"}, {"hq"}}) {
+            quic_test::connection rejected(registry.acquire()->select_default(), quic_test::client_context(), "a.example", offers);
+            LT_CHECK(!rejected.connect());
+        }
     }
     interop_unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
     interop_unsetenv("SSLKEYLOGFILE");

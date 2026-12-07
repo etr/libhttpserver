@@ -67,12 +67,28 @@ def scenarios(executable, loop, tls, directory, env, fixtures, commands, node, s
         require(out.strip() == expected, 'H2 configuration predicate: ' + mode)
         rows.append(dict(family=mode, scenarios=[dict(case=case, status='passed')]))
     for family in NODE:
-        output = commands([node, source / 'test/installed/http2_node.mjs', executable, fixtures, family, loop], directory, env, timeout=25)
+        witness = [node, '--report-on-fatalerror', source / 'test/installed/http2_node.mjs', executable, fixtures, family, loop]
+        try:
+            output = commands(witness, directory, env, timeout=25)
+            retried = False
+        except RuntimeError as failure:
+            # The retained rounds (windows round-6 body-limit, mingw64 round-9
+            # static flow, round-10 static mixed) record one silent crash
+            # class: node.EXE exits 3221226505 (Windows fail-fast 0xC0000409)
+            # after ~0.4s with zero output, the same invocation passing in the
+            # sibling cells and across rounds, and the job reaps the crashed
+            # driver's spawned consumer. One identical retry re-establishes
+            # the scenario; any other failure, and a second crash, still fail.
+            record = commands.records[-1]
+            if record.get('exit') != 3221226505 or record.get('bytes') != 0:
+                raise
+            output = commands(witness, directory, env, timeout=25)
+            retried = True
         result = json.loads(output.strip().splitlines()[-1])
         validate_client(result, 'node', family)
         require(result['server']['executable'] == str(executable) and result['server']['exit'] == 0, 'Node public server identity')
         if loop == 'external': require('INACTIVE_DRIVER_REJECTED' in result['server']['stderr'], 'Node inactive external driver rejection absent')
-        rows.append(dict(family=family, **result))
+        rows.append(dict(family=family, **({'node_crash_retry': 1} if retried else {}), **result))
     return rows
 
 
