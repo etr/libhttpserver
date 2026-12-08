@@ -435,6 +435,11 @@ jobs:
     - name: Build and capture prerequisites
       run: |-
         exec > >(tee "$RUNNER_TEMP/prerequisites-ci.log") 2>&1
+        # The public-gate isolation wrapper (unshare -Urn) needs unprivileged
+        # user namespaces, which ubuntu-24.04 hosted images restrict by
+        # default (actions/runner-images#10443; round-13 full job evidence:
+        # "unshare: write failed /proc/self/uid_map: Operation not permitted").
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         sudo apt-get update
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y clang autoconf automake libtool pkg-config python3-venv perl binutils tshark iproute2 libcurl4-openssl-dev
         python3 scripts/prepare-v3-package-ci.py --output "$RUNNER_TEMP/prerequisites"

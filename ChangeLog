@@ -1,4 +1,16 @@
 Version 3.0.0 - 2026-10-10
+	Enable unprivileged user namespaces in the release-acceptance full
+		gate job (sudo sysctl -w
+		kernel.apparmor_restrict_unprivileged_userns=0): the
+		public-gate isolation wrapper unshare -Urn failed with
+		"write failed /proc/self/uid_map: Operation not permitted"
+		0.221 seconds into the first-ever full-inventory execution,
+		the package stage died instantly and fourteen stages
+		cascaded to unexecuted, while the four sanitizer stages
+		(ASan+UBSan and TSan, both TLS lanes) ran fresh and passed.
+		ubuntu-24.04 hosted images restrict unprivileged user
+		namespaces by default (actions/runner-images#10443; the
+		image-side fix PR was closed unmerged).
 	Ring the external-loop wake doorbell before closing a hung-up
 		connection's descriptor, and close it outside the backend
 		mutex: the close of a descriptor a host loop is currently
