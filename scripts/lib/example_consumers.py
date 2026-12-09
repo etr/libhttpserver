@@ -1,12 +1,33 @@
 """Copy, compile and smoke all examples outside the source/build trees."""
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
 import sys
 from example_inventory import HEADERS, SOURCES
 from package_integration import compile_probe
+
+def traced_dependencies(text):
+    """Extract (soname, resolved path) pairs from ldd trace output.
+
+    ldd still exits 0 when the loader interleaves diagnostic lines naming
+    the traced binary -- and the consumer directory name itself contains
+    'libhttpserver' -- so linkage is decided only by actual dependency
+    lines (resolved or 'not found'), never by a substring scan over the
+    whole output.
+    """
+    pairs = []
+    for line in text.splitlines():
+        match = re.match(r'\s*(\S+)\s*(?:=>\s*(\S+))?\s*\(0x[0-9a-fA-F]+\)\s*$', line)
+        if match:
+            pairs.append((match.group(1), match.group(2)))
+            continue
+        missing = re.match(r'\s*(\S+)\s+=>\s+not found\s*$', line)
+        if missing:
+            pairs.append((missing.group(1), None))
+    return pairs
 
 source, build, prefix, consumer = map(lambda p: Path(p).resolve(), sys.argv[1:])
 env = dict(os.environ, PKG_CONFIG_PATH='', PKG_CONFIG_LIBDIR=str(prefix / 'lib/pkgconfig'),
@@ -39,11 +60,16 @@ for linkage in ('shared', 'static'):
                       command, env, source, build, prefix, False, ['-O1', '-g'])
         if sys.platform.startswith('linux'):
             loaded = command(['ldd', str(directory / name)], consumer, env)
-            library_lines = [line for line in loaded.splitlines() if 'libhttpserver' in line]
-            if linkage == 'static' and library_lines:
-                raise RuntimeError('static example loaded a shared libhttpserver: ' + name)
-            if linkage == 'shared' and (not library_lines or any(str(prefix / 'lib') not in line for line in library_lines)):
-                raise RuntimeError('shared example did not load the staged library: ' + name)
+            staged = [(soname, path) for soname, path in traced_dependencies(loaded)
+                      if 'libhttpserver' in soname]
+            if linkage == 'static' and staged:
+                raise RuntimeError('static example loaded a shared libhttpserver: ' + name
+                                   + '\n' + '\n'.join(soname if path is None else soname + ' => ' + path
+                                                      for soname, path in staged))
+            if linkage == 'shared' and (not staged or any(path is None or str(prefix / 'lib') not in path
+                                                          for soname, path in staged)):
+                raise RuntimeError('shared example did not load the staged library: ' + name
+                                   + '\n' + loaded)
         print('PASS installed native example: ' + name + ' (' + linkage + ')', flush=True)
     lane = os.environ.get('V3_TLS_MODE')
     if lane is None:

@@ -6,6 +6,16 @@ Version 3.0.0 - 2026-10-10
 		precondition in 0.5 seconds ("No such image:
 		privateoctopus/picoquic@sha256:7e41...") and the http3-full
 		gate died on its first complete exposure.
+	Scope the installed-example linkage check to actual ldd trace
+		lines instead of a substring scan: ldd exits 0 while printing
+		loader diagnostics that name the traced binary, and the
+		consumer directory is created from a template containing
+		"libhttpserver", so a static example whose OpenSSL version
+		requirements could not be resolved at trace time tripped
+		"static example loaded a shared libhttpserver" on the
+		tls-yes lane while the tls-no lane passed. Linkage now
+		decides on parsed (soname, path) pairs only, and failures
+		carry the matched trace lines.
 	Enable unprivileged user namespaces in the release-acceptance full
 		gate job (sudo sysctl -w
 		kernel.apparmor_restrict_unprivileged_userns=0): the
