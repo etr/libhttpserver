@@ -1,4 +1,11 @@
 Version 3.0.0 - 2026-10-10
+	Pull the pinned picoquic interop image in the release-acceptance
+		full job: the task173 matrix requires two client peers, but
+		only the simulator, quic-go and endpoint images were listed,
+		so run-v3-quic-interop.py failed its image-inspect
+		precondition in 0.5 seconds ("No such image:
+		privateoctopus/picoquic@sha256:7e41...") and the http3-full
+		gate died on its first complete exposure.
 	Enable unprivileged user namespaces in the release-acceptance full
 		gate job (sudo sysctl -w
 		kernel.apparmor_restrict_unprivileged_userns=0): the

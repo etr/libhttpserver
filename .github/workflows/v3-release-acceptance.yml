@@ -456,6 +456,11 @@ jobs:
         docker pull martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9
         docker pull martenseemann/quic-go-interop@sha256:6743eea41cb8d525686eb8f2437e3ac45835740ec87c62728f645cd89e85ab88
         docker pull martenseemann/quic-network-simulator-endpoint@sha256:3b2b9e6fa317da238c8140a7b6d2bf8d4d45a8464b873eecac3ff2a32520b71a
+        # The task173 interop matrix also requires the pinned picoquic peer
+        # (round-14 full job: run-v3-quic-interop.py fails its image-inspect
+        # precondition in 0.5s when only the simulator and quic-go images are
+        # present: "No such image: privateoctopus/picoquic@sha256:7e41...").
+        docker pull privateoctopus/picoquic@sha256:7e4110e3260cd9d4f815ad63ca1d93e020e94d3a8d3cb6cb9cc5c59d97999b05
     - name: Download same selected archive
       run: python3 scripts/run-v3-release-ci.py download --artifact-id "$SELECTED_ID" --digest "$SELECTED_DIGEST" --output "$RUNNER_TEMP/selected"
     - name: Import immutable darwin bundle
