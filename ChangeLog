@@ -1,4 +1,18 @@
 Version 3.0.0 - 2026-10-10
+	Bake the static-link -L directories as runpath entries for the
+		installed native examples: DT_RUNPATH is not transitive, so a
+		consumer linked against the installed static archive resolves
+		its own DT_NEEDED OpenSSL through the system libraries where
+		the provider archives' symbol-version requirements cannot be
+		met, and every static example refused to start on the tls-yes
+		cxx20 lane ("version 'OPENSSL_3.5.0' not found", round-15
+		full-gate evidence). The shared lane already worked through
+		the shared library's own runpath.
+	Run the upstream QUIC interop runner with debug logs so the
+		upstream certs.sh output lands in the retained stderr: its
+		certificate generation logs only at DEBUG, and the round-15
+		"Unable to create certificates" startup failure was
+		unrecoverable from the evidence.
 	Pull the pinned picoquic interop image in the release-acceptance
 		full job: the task173 matrix requires two client peers, but
 		only the simulator, quic-go and endpoint images were listed,

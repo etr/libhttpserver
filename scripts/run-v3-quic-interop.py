@@ -387,7 +387,10 @@ def main(argv=None):
         shutil.copyfile(ROOT / "scripts/lib/release_artifact.py", runner / "lib/release_artifact.py")
     compose = runner / "docker-compose.yml"
     compose.write_text(compose_config(compose.read_text(), args.docker_direct_routing_compat, simulator_image))
-    command = [sys.executable, "run.py", "-s", "libhttpserver", "-c", ",".join(matrix["peers"]), "-t", ",".join(matrix["cases"]), "-n", "libhttpserver", "-l", str(output / "runner-logs"), "-j", str(output / "results.json")]
+    # -d keeps the runner's DEBUG log on stderr: generate_cert_chain only
+    # logs certs.sh output at DEBUG, so the round-15 startup failure
+    # ("Unable to create certificates") was unrecoverable from the evidence.
+    command = [sys.executable, "run.py", "-d", "-s", "libhttpserver", "-c", ",".join(matrix["peers"]), "-t", ",".join(matrix["cases"]), "-n", "libhttpserver", "-l", str(output / "runner-logs"), "-j", str(output / "results.json")]
     manifest = {"matrix": matrix, "runner_commit": RUNNER_COMMIT, "images": images, "docker_direct_routing_compat": args.docker_direct_routing_compat, "simulator_global_values": SIMULATOR_GLOBAL_VALUES, "simulator_clock_compatibility": clock, "command": command, "source_head": release_identity.revision(ROOT), "passed": False, "provenance": inputs,
                 "runner_observation": {"module_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                     "release_identity_sha256": hashlib.sha256((runner / "lib/release_artifact.py").read_bytes()).hexdigest(),

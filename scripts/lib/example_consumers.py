@@ -29,6 +29,27 @@ def traced_dependencies(text):
             pairs.append((missing.group(1), None))
     return pairs
 
+def static_link_rpaths(libraries):
+    """Runtime search directories for a static link's shared dependencies.
+
+    DT_RUNPATH is not transitive: the installed shared library resolves its
+    own provider dependencies through its baked runpath, but a consumer
+    linked against the static archive carries the DT_NEEDED entries itself
+    and falls through to the system libraries, whose symbol versions the
+    provider archives' verneed may not match (round-15 cxx20-on: "version
+    'OPENSSL_3.5.0' not found" against the runner's system OpenSSL 3.0).
+    Every -L directory of the static link is therefore baked as a runpath,
+    mirroring how the shared library reaches its provider dependencies.
+    """
+    directories = []
+    for flag in libraries:
+        if not flag.startswith('-L') or len(flag) == 2:
+            continue
+        path = Path(flag[2:]).resolve()
+        if path.is_dir() and path not in directories:
+            directories.append(path)
+    return directories
+
 source, build, prefix, consumer = map(lambda p: Path(p).resolve(), sys.argv[1:])
 env = dict(os.environ, PKG_CONFIG_PATH='', PKG_CONFIG_LIBDIR=str(prefix / 'lib/pkgconfig'),
            LD_LIBRARY_PATH=str(prefix / 'lib'), DYLD_LIBRARY_PATH=str(prefix / 'lib'))
@@ -55,6 +76,8 @@ for linkage in ('shared', 'static'):
     if linkage == 'static':
         libraries = [str(prefix / 'lib/libhttpserver.a') if flag == '-lhttpserver' else flag for flag in libraries]
     libraries += ['-pthread', '-Wl,-rpath,' + str(prefix / 'lib')]
+    if linkage == 'static':
+        libraries += ['-Wl,-rpath,' + str(path) for path in static_link_rpaths(libraries)]
     for name in SOURCES:
         compile_probe(compiler, [consumer / (name + '.cpp')], flags, libraries, directory / name,
                       command, env, source, build, prefix, False, ['-O1', '-g'])
