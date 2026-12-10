@@ -353,6 +353,42 @@ configure.chmod(0o755)
                 self.assertEqual((evidence / 'platform/FreeBSD.tar.gz').read_bytes(), b'platform proof')
                 self.assertFalse((evidence / folder).exists())
 
+    def test_acceptance_trap_bounds_evidence_to_documents_and_finished_bundles(self):
+        # Run 47189408281 exhausted the runner disk: even with bounded
+        # retention, the trap copied (and the recovery scp'd) the whole
+        # two-lane build trees and the provider sources.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            runner = root / 'runner'
+            lane = runner / 'platform/matrix/tls-no/build/test'
+            lane.mkdir(parents=True)
+            (lane / 'websocket_drain_test.o').write_bytes(b'build-lane intermediate')
+            (lane / 'websocket_drain_test.trs').write_text(':test-result: PASS\n')
+            (lane / 'test-suite.log').write_text('# TOTAL: 1\n')
+            (runner / 'platform/matrix/tls-no/summary.json').write_text('{"status": "passed"}\n')
+            (runner / 'platform/artifact-identity.json').write_text('{}\n')
+            (runner / 'platform/FreeBSD.tar.gz').write_bytes(b'finished bundle')
+            prerequisites = runner / 'prerequisites/openssl-3.5.9'
+            prerequisites.mkdir(parents=True)
+            (prerequisites / 'Configure').write_text('provider source tree')
+            (runner / 'prerequisites/preparation.json').write_text('{}\n')
+            (runner / 'prerequisites/prepare-00.log').write_bytes(b'provider build log\n')
+            run, _ = self.guest_run(self.workflows[1], runner)
+            preamble = run.split('# Guest root', 1)[0]
+            result = subprocess.run(['sh', '-eu', '-c', preamble + '\nexit 1'], cwd=root,
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            evidence = root / 'platform-evidence'
+            for kept in ('platform/FreeBSD.tar.gz', 'platform/artifact-identity.json',
+                         'platform/matrix/tls-no/summary.json',
+                         'platform/matrix/tls-no/build/test/test-suite.log',
+                         'platform/matrix/tls-no/build/test/websocket_drain_test.trs',
+                         'prerequisites/preparation.json', 'prerequisites/prepare-00.log'):
+                self.assertTrue((evidence / kept).is_file(), 'missing bounded evidence: ' + kept)
+            for dropped in ('platform/matrix/tls-no/build/test/websocket_drain_test.o',
+                            'prerequisites/openssl-3.5.9/Configure'):
+                self.assertFalse((evidence / dropped).exists(), 'build-lane bulk leaked into evidence: ' + dropped)
+
     def test_early_inspection_receipt_survives_package_and_archive_failure_recovery(self):
         spec = importlib.util.spec_from_file_location('installed_failure_fixture', ROOT / 'scripts/test-v3-installed-consumer.py')
         fixture = importlib.util.module_from_spec(spec)

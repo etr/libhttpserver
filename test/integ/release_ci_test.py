@@ -215,19 +215,28 @@ class PublicationContracts(unittest.TestCase):
         expected=dict(repository='etr/libhttpserver',run_id='12',run_attempt='1',workflow_head='d'*40,artifact_id='23')
         metadata=dict(id=23,expired=False,created_at='2026-10-15T03:01:00Z',workflow_run={'id':12,'head_sha':'d'*40},digest='sha256:'+hashlib.sha256(archive.read_bytes()).hexdigest())
         run=dict(id=12,run_attempt=1,run_started_at='2026-10-15T03:00:00Z',repository={'full_name':'etr/libhttpserver'},head_sha='d'*40)
-        ci.verify_download(archive,metadata,run,expected,metadata['digest'],self.directory/'download')
+        ci.verify_download(archive,metadata,run,'2026-10-15T03:00:00Z',expected,metadata['digest'],self.directory/'download')
         for field,value in [('id',24),('expired',True),('digest','sha256:'+'a'*64),('created_at','2026-10-14T03:01:00Z')]:
             altered=dict(metadata,**{field:value})
             with self.subTest(field=field),self.assertRaises(ValueError):
-                ci.verify_download(archive,altered,run,expected,metadata['digest'],self.directory/field)
+                ci.verify_download(archive,altered,run,'2026-10-15T03:00:00Z',expected,metadata['digest'],self.directory/field)
         for changed in (dict(run,run_attempt=2),dict(run,head_sha='a'*40),dict(run,repository={'full_name':'other/repo'})):
-            with self.assertRaises(ValueError): ci.verify_download(archive,metadata,changed,expected,metadata['digest'],self.directory/'wrongrun')
+            with self.assertRaises(ValueError): ci.verify_download(archive,metadata,changed,'2026-10-15T03:00:00Z',expected,metadata['digest'],self.directory/'wrongrun')
+        # A --failed rerun (attempt 2) legitimately re-consumes the attempt-1
+        # artifact: created after the run, before the rerun attempt started.
+        rerun=dict(expected,run_attempt='2')
+        ci.verify_download(archive,metadata,dict(run,run_attempt=2,run_started_at='2026-10-15T05:00:00Z'),
+            '2026-10-15T03:00:00Z',rerun,metadata['digest'],self.directory/'rerun-download')
+        with self.assertRaises(ValueError):
+            ci.verify_download(archive,dict(metadata,created_at='2026-10-14T03:01:00Z'),
+                dict(run,run_attempt=2,run_started_at='2026-10-15T05:00:00Z'),'2026-10-15T03:00:00Z',
+                rerun,metadata['digest'],self.directory/'rerun-stale')
         for index,name in enumerate(('../outside','/outside','C:/outside','a\\..\\outside')):
             bad=self.directory/('escape-%d.zip'%index)
             with zipfile.ZipFile(bad,'w') as stream: stream.writestr(name,'escape')
             digest='sha256:'+hashlib.sha256(bad.read_bytes()).hexdigest()
             with self.subTest(name=name),self.assertRaises(ValueError):
-                ci.verify_download(bad,dict(metadata,digest=digest),run,expected,digest,self.directory/('badzip-%d'%index))
+                ci.verify_download(bad,dict(metadata,digest=digest),run,'2026-10-15T03:00:00Z',expected,digest,self.directory/('badzip-%d'%index))
 
     def test_pr_download_binds_api_branch_head_and_retains_merge_source_descriptor(self):
         import hashlib
@@ -245,16 +254,16 @@ class PublicationContracts(unittest.TestCase):
         run=dict(id=38848731938,run_attempt=1,head_sha=head,event='pull_request',
             repository={'full_name':'etr/libhttpserver'},run_started_at='2026-10-16T04:04:45Z')
         destination=self.directory/'pr-download'
-        ci.verify_download(archive,metadata,run,expected,digest,destination)
+        ci.verify_download(archive,metadata,run,'2026-10-16T04:04:45Z',expected,digest,destination)
         self.assertEqual(json.loads((destination/'selected.json').read_text())['commit'],merge)
         for index, altered in enumerate((dict(expected,workflow_head=merge),dict(expected,workflow_head='a'*40),
                 dict(expected,run_id='38848731939'),dict(expected,run_attempt='2'),dict(expected,repository='other/repo'))):
             with self.subTest(expected=altered),self.assertRaises(ValueError):
-                ci.verify_download(archive,metadata,run,altered,digest,self.directory/('wrong-pr-'+str(index)))
+                ci.verify_download(archive,metadata,run,'2026-10-16T04:04:45Z',altered,digest,self.directory/('wrong-pr-'+str(index)))
         for field,value in (('id',12024142303),('workflow_run',dict(id=38848731939,head_sha=head)),
                             ('workflow_run',dict(id=38848731938,head_sha=merge)),('digest','sha256:'+'a'*64)):
             with self.subTest(field=field,value=value),self.assertRaises(ValueError):
-                ci.verify_download(archive,dict(metadata,**{field:value}),run,expected,digest,self.directory/'wrong-origin')
+                ci.verify_download(archive,dict(metadata,**{field:value}),run,'2026-10-16T04:04:45Z',expected,digest,self.directory/'wrong-origin')
 
     def test_download_entrypoint_uses_trusted_api_head_instead_of_pr_merge_sha(self):
         import argparse
@@ -278,7 +287,8 @@ class PublicationContracts(unittest.TestCase):
         env=dict(GITHUB_REPOSITORY='etr/libhttpserver',GITHUB_RUN_ID='38848731938',GITHUB_RUN_ATTEMPT='1',
                  GITHUB_SHA=merge,WORKFLOW_HEAD_SHA=head)
         args=argparse.Namespace(artifact_id='12024142302',digest=digest,output=self.directory/'cli-download')
-        with patch.dict(os.environ,env),patch('subprocess.check_output',side_effect=[json.dumps(metadata),json.dumps(run)]),patch('subprocess.run',side_effect=transport):
+        with patch.dict(os.environ,env),patch('subprocess.check_output',
+                side_effect=[json.dumps(metadata),json.dumps(run),json.dumps(dict(created_at='2026-10-16T04:04:45Z'))]),patch('subprocess.run',side_effect=transport):
             entrypoint.download(args)
         self.assertEqual(json.loads((args.output/'selected.json').read_text())['commit'],merge)
 

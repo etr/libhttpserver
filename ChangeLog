@@ -1,4 +1,231 @@
 Version 3.0.0 - 2026-10-10
+	Bake the static-link -L directories as runpath entries for the
+		installed native examples: DT_RUNPATH is not transitive, so a
+		consumer linked against the installed static archive resolves
+		its own DT_NEEDED OpenSSL through the system libraries where
+		the provider archives' symbol-version requirements cannot be
+		met, and every static example refused to start on the tls-yes
+		cxx20 lane ("version 'OPENSSL_3.5.0' not found", round-15
+		full-gate evidence). The shared lane already worked through
+		the shared library's own runpath.
+	Run the upstream QUIC interop runner with debug logs so the
+		upstream certs.sh output lands in the retained stderr: its
+		certificate generation logs only at DEBUG, and the round-15
+		"Unable to create certificates" startup failure was
+		unrecoverable from the evidence.
+	Pull the pinned picoquic interop image in the release-acceptance
+		full job: the task173 matrix requires two client peers, but
+		only the simulator, quic-go and endpoint images were listed,
+		so run-v3-quic-interop.py failed its image-inspect
+		precondition in 0.5 seconds ("No such image:
+		privateoctopus/picoquic@sha256:7e41...") and the http3-full
+		gate died on its first complete exposure.
+	Scope the installed-example linkage check to actual ldd trace
+		lines instead of a substring scan: ldd exits 0 while printing
+		loader diagnostics that name the traced binary, and the
+		consumer directory is created from a template containing
+		"libhttpserver", so a static example whose OpenSSL version
+		requirements could not be resolved at trace time tripped
+		"static example loaded a shared libhttpserver" on the
+		tls-yes lane while the tls-no lane passed. Linkage now
+		decides on parsed (soname, path) pairs only, and failures
+		carry the matched trace lines.
+	Enable unprivileged user namespaces in the release-acceptance full
+		gate job (sudo sysctl -w
+		kernel.apparmor_restrict_unprivileged_userns=0): the
+		public-gate isolation wrapper unshare -Urn failed with
+		"write failed /proc/self/uid_map: Operation not permitted"
+		0.221 seconds into the first-ever full-inventory execution,
+		the package stage died instantly and fourteen stages
+		cascaded to unexecuted, while the four sanitizer stages
+		(ASan+UBSan and TSan, both TLS lanes) ran fresh and passed.
+		ubuntu-24.04 hosted images restrict unprivileged user
+		namespaces by default (actions/runner-images#10443; the
+		image-side fix PR was closed unmerged).
+	Ring the external-loop wake doorbell before closing a hung-up
+		connection's descriptor, and close it outside the backend
+		mutex: the close of a descriptor a host loop is currently
+		polling blocks until that poll returns (observed ~10s on a
+		loaded darwin runner), and issuing it under the backend mutex
+		stalled every other driver caller behind it.
+	Name where an external HTTP/1 fixture's header deadline stopped
+		being honored (timer never armed vs swept but never enforced
+		vs dispatch failure) in one failure-path diagnostic line.
+	Fold drive-form platform catalog keys to one canonical spelling so
+		Windows lookups stay case-insensitive across producer casings
+		(a retained PATHEXT spelling versus the resolved on-disk form).
+	Retry the installed public H2 Node witness once when it exits with
+		the silent Windows fail-fast signature (0xC0000409, no output)
+		that three retained CI rounds recorded against healthy sibling
+		runs, and ask Node for a fatal-error report in the retained
+		evidence.
+	Close the interop keylog test's peers before removing the keylog
+		file (Windows refuses to delete an open file) and keep the
+		0600 permission assertion POSIX-owned.
+	Anchor the selected-archive freshness check to the run-level
+		original creation time instead of the attempt-scoped
+		run_started_at (verified against both attempts of run
+		47593684692), because a --failed rerun legitimately re-consumes
+		the digest-pinned attempt-1 artifact and the attempt comparison
+		rejected every rerun at the download step; the artifact ID, run,
+		head-SHA and digest pins are unchanged and the acceptance still
+		rejects anything created before the run itself.
+	Clear the round-5 Windows residue (230/235): the behavior-parity
+		receipt audit resolves the platform executable suffix so a
+		Windows supporting-test record can match the file CreateProcess
+		actually executed (mingw '-o name' links produce name.exe), and
+		the cookie witness records and byte-binds that same file; the
+		fuzz runner writes sources.list through write_bytes because a
+		native Windows python3 turns a text-mode stdout redirect into
+		CRLF and left \r on every recorded source path, the compile.sh
+		translation uppercases the msys drive letter, translates the
+		-I-prefix flag form, and leaves arguments that already carry a
+		native drive path untouched, the reproduce.sh corpus assertion
+		resolves the bash-side msys paths through the same cygpath the
+		runner used, and the corpus symlink negative test skips with
+		reason where symlink creation is unavailable.
+	Clear the round-4 Windows residue (227/235): the WebSocket output
+		phase of the memory test re-saturates its parked watermark
+		before asserting admission stopped (the same idle-window loopback
+		absorption the HTTP phase hit), the cookie execution bind reads
+		the produced name.exe, the fuzz runner compares compile.sh under
+		the msys-to-native path translation its own compile.jsonl
+		receipts already carry, the last POSIX-script gate-runner
+		fixture skips with reason on Windows, the wrapper compiler
+		fixture replaces the Windows-absent os.execvp, the static
+		archive probe carries the platform .exe suffix, the PE-walker
+		rejection matches the audit error by type name (separate module
+		loads create distinct classes), and the SDK directory membership
+		compares file names because the msys2 interpreter preserves
+		input separator style in str(Path).
+	Port the first full Windows native make-check exposure (run
+		47289018867, 213/235) and the FreeBSD websocket e2e exposure
+		(232/235): the four operator-new-driven suites (hpack_primitives,
+		qpack_field_section, server_routes_families,
+		task_resume_signal_lifetime) link the raw v3core archive
+		statically because a Windows DLL binds its own allocations to the
+		runtime DLL and the executable's override never reaches them
+		(stage-5 linkage rule); io_operation's cross-thread drain is
+		bounded by wall clock and drains apply's posted resume after the
+		applier join (Win32 Sleep granularity); native_protocol_memory
+		re-saturates the outbox before asserting admission stopped
+		(Windows loopback absorbs more than the shrunken send buffers);
+		forms_multipart_files anchors its mkdtemp template at
+		temp_directory_path instead of the Windows-nonexistent /tmp;
+		the quic interop symlink fixtures skip with reason where
+		unprivileged symlink creation is refused.
+	Spawn the websocket e2e fixture through the real .libs binary with
+		the build's DLL directories on PATH on Windows (a native
+		CreateProcess cannot execute the libtool wrapper, so the fixture
+		died in the loader before READY), surface the fixture's exit
+		code and stderr when READY never arrives, and restart
+		connections the server closed before its handshake completed in
+		the churn loops (the deliberately short 100ms header deadline
+		expired once on the loaded FreeBSD VM); all documented in
+		test/PORTABILITY.md.
+	Port the eleven Windows script-test failures to their mechanisms:
+		unqualified bash resolves to the System32 WSL stub (three
+		runners), configure injects flags into CXX so the compile driver
+		is shlex-split, os.killpg is guarded where absent (both gate
+		runners), tar members parse as PurePosixPath so /outside stays
+		absolute on Windows, provenance linkage containment is lexical
+		over the translated namespace instead of resolving the virtual
+		prefix under the current drive, compile-artifact identity and
+		the SDK query selection compare normalized separator forms, the
+		cookie test fixture writes bytes instead of translated text,
+		and the Linux-only sampler and POSIX-script fixtures skip with
+		reason on Windows.
+	Split the websocket test rig's socket includes per platform: the
+		unconditional <sys/socket.h> in websocket_engine_helpers.hpp was
+		the native make-check tree's first Windows compile exposure once
+		the stage-18 receipt repairs let the acceptance lane reach it
+		(run 47189408281); the rig's only direct socket use is the
+		shared SO_SNDBUF shrink helper (Winsock takes char* option
+		values), and the upgrade test's single-syscall mirror writes
+		now route through pollsys::write_some like every other rig
+		consumer.
+	Retain only the verifiable platform evidence documents: the whole-
+		tree retention duplicated the two -O0 -g build lanes (8.249 GB
+		on FreeBSD) into the bundle, then again into the tarball, the
+		EXIT-trap copy and the recovery scp, exhausting the runner disk
+		after every installed and native check had passed (runs
+		47064150035, 47189408281); the retained set is now the *.json
+		receipts, *.log/*.trs test records, receipt-referenced files
+		and selected tools, with the byte budget sized to that shape
+		(4 GiB, ~4x the ~1 GiB it measures) so three producer bundles
+		also fit the shared gate runner.
+	Bind the acceptance failure-evidence transport to the same
+		documents: the FreeBSD EXIT trap and the recovery scp copied
+		whole trees (15.8 GB artifact on the disk-fatal run), and the
+		Windows/Darwin failure-evidence uploads took the whole platform
+		directory (4.6 and 8.9 GB); receipts, logs, test records and
+		the finished bundle tar travel, the build lanes and provider
+		sources stay on the failed runner.
+		FreeBSD acceptance tree (two -O0 -g lanes with llvm19 debug
+		info, 8.249 GB across 6,220 files) outgrew the 2026-10-15
+		8 GiB bound after passing every installed and native check,
+		and the single bound message named neither budget; the file
+		count stays bounded, the byte budget now documents the
+		measured producer, and each bound names itself and its value
+		when exceeded.
+	Retain installed-package inspector stdout by digest in the command
+		records: PE/COFF objdump -p and nm output reach tens of
+		megabytes per binary with -g debug sections, which inflated the
+		Windows installed receipts (audit.json 288-712 MB, suites.json
+		up to 341 MB) past the 64 MiB receipt bound at package
+		validation, the first lane to reach it; the resolved import
+		graphs and the verbatim archive member symbols keep the
+		evidence, so the duplicated raw stdout keeps only its digest
+		and byte count.
+	Bind native listeners with SO_EXCLUSIVEADDRUSE on Winsock instead
+		of SO_REUSEADDR, which on Windows forcibly shares a live
+		listener's port: the installed-consumer rollback scenarios
+		observed the obstacle bind succeed and the partial-bind
+		rollback contract fail ("partial H2 bind was retained"); the
+		exclusive option keeps the POSIX restart property (a closed
+		listening socket carries no TIME_WAIT) while refusing every
+		bind onto a live listener.
+	Enlarge the mid-send truncation fixture past any stdio readahead:
+		the reopen_file cursor's FILE* buffers st_blksize bytes ahead
+		(32 KiB on FreeBSD UFS), so a 40 KiB payload was fully staged
+		before the on-disk truncate and the send legally completed;
+		2 MiB owed after the parked chunk forces the shrink to
+		surface on every filesystem.
+	Rewrite the file-source test asset with checked direct syscalls
+		and a visible-size verification: a silently failed ofstream
+		open left the asset intact, so the truncated mid-send suites
+		legally succeeded on the original content (FreeBSD, three
+		runs) instead of proving the short-body protocol error.
+	Link the Windows network libraries into the raw static v3core
+		archive consumers: the QUIC interop programs bypass libtool
+		dependency propagation, so -lws2_32 -lmswsock -lbcrypt must
+		ride the LDADD after the archive on Windows.
+	Link the QUIC interop provider test programs with a per-host
+		dynamic-loader flag: empty on Windows, -ldl elsewhere.
+	Bound the pre-filled pipe rig payload to the kernel pipe capacity
+		(4096 bytes) after an 8192-byte payload hung twice on
+		FreeBSD, and drive the truncated-file send test to
+		completion with a bounded wake-and-pull loop.
+	Poll the QUIC interop endpoint and UDP fixture through the shared
+		cross-platform host helper on Windows.
+	Open the QUIC interop test keylog with Windows-compatible flags
+		instead of O_NOFOLLOW/O_CLOEXEC/fchmod.
+	Complete the first FreeBSD native make-check exposure: portable
+		process-memory measurement, GNU-make gate selection, the
+		loopback admin alias, per-test hang bounds and job budget.
+	Link the installed public TLS and HTTP/2 audit clients to Winsock on
+		Windows and name their executables with the platform suffix.
+	Resolve the Windows version-information system import in installed
+		package dependency audits.
+	Keep the HTTP/1 connection watchdog armed at a pending server drain
+		deadline so a stalled close handoff cannot outlive the drain budget.
+	Tolerate a concurrently closed borrowed registration in the Windows
+		reference host poll helper instead of failing the whole WSAPoll set.
+	Register each native executable once in Automake test evidence inventories.
+	Run Windows allocation-failure injection against the installed static
+		library and require ordinary readiness cases in both linkage lanes.
+	Keep PSK cancellation lookup held until owner release and avoid artificial
+		per-fragment scheduling delays in the TLS test transport.
 	Avoid Windows DLL shutdown hangs by retaining the default timer service
 		during process termination while preserving ordinary timer cleanup.
 	Report the saved Winsock error code when host WSAPoll fails.

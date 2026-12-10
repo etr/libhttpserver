@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -283,7 +284,11 @@ class Receipts(unittest.TestCase):
         binary = Path(os.environ.get('TASK192_COOKIE_BINARY', Path.cwd() / 'http_cookie')).resolve()
         if not binary.is_file():
             binary = self.root / 'http_cookie'
-            subprocess.run([os.environ.get('CXX', 'c++'), '-std=c++20', '-I' + str(ROOT / 'src'),
+            # configure injects flags into CXX itself (AX_CXX_COMPILE_STDCXX),
+            # so the value can be more than one word; split it like
+            # scripts/test-v3-packaged-adapters.py does.
+            compiler = shlex.split(os.environ.get('CXX', 'c++'))
+            subprocess.run([*compiler, '-std=c++20', '-I' + str(ROOT / 'src'),
                 '-I' + str(ROOT / 'test'), str(ROOT / 'test/unit/http_cookie_test.cpp'),
                 str(ROOT / 'src/http/cookie.cpp'), '-o', str(binary)], check=True, capture_output=True, timeout=120)
         result = subprocess.run([str(binary)], capture_output=True, text=True, check=True, cwd=binary.parent, timeout=30)
@@ -291,10 +296,14 @@ class Receipts(unittest.TestCase):
                  'render_guard_rejects_cr_in_parsed_value')
         self.assertTrue(set(names).issubset(AUDIT.executed_tests(result.stdout)))
         command = self.receipt['commands'][-1]
-        command.update(argv=[str(binary)], cwd=str(binary.parent))
+        # The run above resolves through CreateProcess, and a mingw '-o name'
+        # link produces name.exe; record and byte-bind the file that ran.
+        executed = binary if binary.is_file() else Path(str(binary) + '.exe')
+        witness = executed.parent / '.libs' / executed.name
+        witness = witness if witness.is_file() else executed
+        command.update(argv=[str(witness)], cwd=str(binary.parent))
         (self.root / command['log']).write_text(result.stdout)
-        actual = binary.parent / '.libs' / binary.name
-        self.bind_execution(command, actual if actual.is_file() else binary, 'http_cookie')
+        self.bind_execution(command, witness, 'http_cookie')
         self.inventory['capabilities'][-1]['tests'] = [
             {'suite': 'http_cookie', 'name': name, 'kind': 'semantic'} for name in names]
         self.receipt['supporting'] = [{'id': name, 'command': 'families', 'suite': 'http_cookie',

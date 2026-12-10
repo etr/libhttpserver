@@ -175,7 +175,9 @@ PYTHON
     if [ "$target" = http3_engine ] || [ "$target" = qpack ] || [ "$target" = http2_engine ] || [ "$target" = quic_state ] || [ "$target" = quic_recovery ] || [ "$target" = quic_tls_callbacks ]; then
         # Compile configured native project sources with the same instrumentation;
         # linking an ordinary library would leave the engine uninstrumented.
-        python3 - "$root/src/Makefile.am" "$target" > "$build/$target/sources.list" <<'PYTHON'
+        # write_bytes: a native Windows python3 translates a text-mode stdout
+        # redirect to CRLF, which would leave \r on every recorded path.
+        python3 - "$root/src/Makefile.am" "$target" "$build/$target/sources.list" <<'PYTHON'
 import pathlib, re, sys
 names = ['v3core']
 if sys.argv[2] == 'quic_tls_callbacks':
@@ -190,7 +192,7 @@ for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
             found.append(source)
 if not found:
     raise SystemExit('missing native instrumentation sources')
-print('\n'.join(dict.fromkeys(found)))
+pathlib.Path(sys.argv[3]).write_bytes('\n'.join(dict.fromkeys(found)).encode() + b'\n')
 PYTHON
         while IFS= read -r source; do sources+=("$root/src/$source"); done < "$build/$target/sources.list"
     fi

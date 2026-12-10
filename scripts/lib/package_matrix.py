@@ -150,6 +150,18 @@ def suites(inventory, platform, tls):
     return {name: inventory['suites'][name] for name in names}
 
 
+def check_suite_cases(definition, host, linkage, observed):
+    required = set(definition.get('required_cases', []))
+    windows_static = set(definition.get('windows_static_cases', []))
+    if not windows_static <= required:
+        raise ValueError('Windows static cases must also be required suite cases')
+    if host == 'Windows' and linkage == 'shared':
+        required -= windows_static
+    missing = required - set(observed)
+    if missing:
+        raise ValueError('required suite cases absent: ' + ', '.join(sorted(missing)))
+
+
 def suite_result(output, status):
     output = output.replace('\r\n', '\n')
     tests = re.findall(r'^(\d+) tests executed$', output, re.M)
@@ -169,7 +181,11 @@ def suite_result(output, status):
 def check_linkage(graph, linkage, prefix):
     libraries = [Path(node['id']) for node in graph['nodes']
                  if re.match(r'libhttpserver(?:[.-])', Path(node['id']).name.lower())]
-    if linkage == 'shared' and (not libraries or any(not p.is_relative_to(prefix.resolve()) for p in libraries)):
+    # Both the node ids and the prefix arrive through the same provenance
+    # translation (a comparison-only namespace for foreign-platform paths), so
+    # containment is decided lexically; resolving the translated prefix would
+    # anchor it under the current drive on Windows and break every comparison.
+    if linkage == 'shared' and (not libraries or any(not p.is_relative_to(prefix) for p in libraries)):
         raise ValueError('shared integration did not resolve installed library')
     if linkage == 'static' and libraries:
         raise ValueError('static integration loaded a shared/import library')
