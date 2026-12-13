@@ -274,9 +274,42 @@ def runner_observation_patch(text):
     return text.replace(original, amendment)
 
 
+def runner_cert_diagnostic_patch(text):
+    """Keep certs.sh output recoverable: generate_cert_chain logs it only at
+    DEBUG and round 15/16 recurrences produced an empty transcript."""
+    original = '        logging.info("Unable to create certificates")\n'
+    if text.count(original) != 1:
+        raise ValueError("pinned certificate oracle changed")
+    amendment = '        logging.info("Unable to create certificates (certs.sh exit %s): %s", r.returncode, r.stdout.decode("utf-8", errors="replace"))\n'
+    return text.replace(original, amendment)
+
+
+def runner_certs_diagnostic_patch(text):
+    """Surface the openssl stderr certs.sh silences: its `openssl req` lines
+    carry 2>/dev/null, so a failing command (e.g. the round-16 CSR line under
+    the provider library environment) contributes nothing to the transcript
+    that generate_cert_chain captures."""
+    original = "2>/dev/null"
+    if text.count(original) != 4:
+        raise ValueError("pinned certificate transcript silencing changed")
+    return text.replace(original, "2>&1")
+
+
+RUNNER_ISOLATED_ENV_VARS = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "V3_PACKAGE_DLL_DIRS")
+
+
 def run_bounded(command, cwd, stdout, stderr, timeout):
+    # The gate stages run under the provider's shared-OpenSSL runtime
+    # environment (LD_LIBRARY_PATH=<provider>/lib), but every binary the
+    # upstream runner spawns is a system tool: certs.sh's openssl then
+    # resolves the provider's newer libssl/libcrypto (round 16: the 3.0
+    # system openssl against 3.5.9 libraries failed cert generation with no
+    # recoverable transcript). The runner is docker- and system-tool based
+    # and must not see provider library paths; V3_RELEASE_IDENTITY and the
+    # rest of the environment pass through.
+    environment = {key: value for key, value in os.environ.items() if key not in RUNNER_ISOLATED_ENV_VARS}
     with Path(stdout).open("wb") as out, Path(stderr).open("wb") as err:
-        process = subprocess.Popen(command, cwd=cwd, stdout=out, stderr=err, start_new_session=True)
+        process = subprocess.Popen(command, cwd=cwd, stdout=out, stderr=err, start_new_session=True, env=environment)
         try:
             return process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -300,7 +333,7 @@ def run_bounded(command, cwd, stdout, stderr, timeout):
 def preflight(runner, output):
     if Path(output).exists():
         raise ValueError("existing evidence directory preserved")
-    for name in ("run.py", "implementations_quic.json", "docker-compose.yml"):
+    for name in ("run.py", "implementations_quic.json", "docker-compose.yml", "testcase.py", "certs.sh"):
         if not (Path(runner) / name).is_file():
             raise ValueError("upstream runner missing " + name)
     revision = subprocess.check_output(["git", "-C", str(runner), "rev-parse", "HEAD"], text=True).strip()
@@ -378,6 +411,12 @@ def main(argv=None):
     registry = {matrix["server"]: {"image": images[args.server_image], "url": "https://github.com/etr/libhttpserver", "role": "server"}}
     registry.update({name: {"image": peer["image"], "url": peer["url"], "role": "client"} for name, peer in matrix["peers"].items()})
     (runner / "implementations_quic.json").write_text(json.dumps(registry, indent=2))
+    testcase = runner / "testcase.py"
+    shutil.copyfile(testcase, runner / "testcase.original.py")
+    testcase.write_text(runner_cert_diagnostic_patch(testcase.read_text()))
+    certs = runner / "certs.sh"
+    shutil.copyfile(certs, runner / "certs.original.sh")
+    certs.write_text(runner_certs_diagnostic_patch(certs.read_text()))
     if args.matrix == "task173":
         observation = runner / "testcases_quic.py"
         shutil.copyfile(observation, runner / "testcases_quic.original.py")
@@ -395,7 +434,11 @@ def main(argv=None):
                 "runner_observation": {"module_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                     "release_identity_sha256": hashlib.sha256((runner / "lib/release_artifact.py").read_bytes()).hexdigest(),
                     "patched_testcases_sha256": hashlib.sha256((runner / "testcases_quic.py").read_bytes()).hexdigest(),
-                    "original_testcases_sha256": hashlib.sha256((runner / "testcases_quic.original.py").read_bytes()).hexdigest()} if args.matrix == "task173" else None}
+                    "original_testcases_sha256": hashlib.sha256((runner / "testcases_quic.original.py").read_bytes()).hexdigest(),
+                    "patched_testcase_sha256": hashlib.sha256((runner / "testcase.py").read_bytes()).hexdigest(),
+                    "original_testcase_sha256": hashlib.sha256((runner / "testcase.original.py").read_bytes()).hexdigest(),
+                    "patched_certs_sha256": hashlib.sha256((runner / "certs.sh").read_bytes()).hexdigest(),
+                    "original_certs_sha256": hashlib.sha256((runner / "certs.original.sh").read_bytes()).hexdigest()} if args.matrix == "task173" else None}
     try:
         code = run_bounded(command, runner, output / "stdout.log", output / "stderr.log", args.timeout)
         manifest["returncode"] = code

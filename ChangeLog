@@ -1,4 +1,30 @@
 Version 3.0.0 - 2026-10-10
+	Isolate the upstream QUIC interop runner from the provider
+		library environment: the release gates export
+		LD_LIBRARY_PATH=<provider>/lib for the provider-linked
+		builds, and every binary the interop runner spawns is a
+		system tool, so certs.sh's openssl resolved the provider's
+		3.5.9 libssl/libcrypto into the system 3.0 openssl, and its
+		certificate generation failed silently (2>/dev/null) for the
+		second round in a row ("Unable to create certificates",
+		round-16 full-gate evidence: the runner's DEBUG log was
+		active and still carried an empty certs.sh transcript).
+		run_bounded now spawns the runner without the loader library
+		variables while the rest of the environment, including the
+		release identity, passes through.
+	Keep the upstream certificate generation failure recoverable
+		in the retained evidence: the pinned runner's
+		generate_cert_chain logs its captured certs.sh output only
+		at DEBUG, and certs.sh itself redirects every openssl req
+		invocation's stderr to /dev/null — the round-16 failure
+		class (openssl req resolving the default config from the
+		loaded provider library's OPENSSLDIR, "Can't open
+		…/provider/ssl/openssl.cnf") reached the transcript as
+		zero bytes. The runner copy is amended (and the gate
+		validator freezes the amendment hashes) to log the exit
+		status and full captured transcript at INFO on the failure
+		path and to pass the openssl stderr through to the
+		captured transcript instead of /dev/null.
 	Bake the static-link -L directories as runpath entries for the
 		installed native examples: DT_RUNPATH is not transitive, so a
 		consumer linked against the installed static archive resolves

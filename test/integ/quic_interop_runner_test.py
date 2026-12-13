@@ -165,6 +165,44 @@ class RunnerTests(unittest.TestCase):
                 interop.run_bounded(["python3", "-c", "import time; time.sleep(60)"], temp, Path(temp) / "stdout", Path(temp) / "stderr", 0.1)
             self.assertLess(time.monotonic() - started, 12)
 
+    def test_runner_spawn_isolates_provider_library_paths(self):
+        # The gate stages export provider lib dirs for provider-linked builds;
+        # every binary the upstream runner spawns (certs.sh's openssl, docker,
+        # tshark) is a system tool that must keep its own library resolution.
+        with tempfile.TemporaryDirectory() as temp:
+            probe = Path(temp) / "env.txt"
+            with mock.patch.dict(os.environ, {"LD_LIBRARY_PATH": "/provider/lib", "DYLD_LIBRARY_PATH": "/provider/lib",
+                                              "V3_PACKAGE_DLL_DIRS": "/provider/bin", "V3_RELEASE_IDENTITY": "/kept"}):
+                interop.run_bounded(["python3", "-c", "import os,sys; open(sys.argv[1], 'w').write(repr(sorted(os.environ)))", str(probe)],
+                                    temp, Path(temp) / "stdout", Path(temp) / "stderr", 60)
+            environment = eval((Path(temp) / "env.txt").read_text())
+            for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "V3_PACKAGE_DLL_DIRS"):
+                self.assertNotIn(name, environment)
+            self.assertIn("V3_RELEASE_IDENTITY", environment)
+
+    def test_cert_diagnostic_patch_replaces_the_pinned_oracle(self):
+        original = ("def generate_cert_chain(directory: str, length: int = 1):\n"
+                    "    r = subprocess.run(cmd, shell=True)\n"
+                    "        logging.info(\"Unable to create certificates\")\n")
+        patched = interop.runner_cert_diagnostic_patch(original)
+        self.assertNotIn('logging.info("Unable to create certificates")\n', patched)
+        self.assertIn("certs.sh exit %s", patched)
+        self.assertIn("r.stdout.decode", patched)
+        with self.assertRaises(ValueError):
+            interop.runner_cert_diagnostic_patch("logging.info(\"unrelated\")\n")
+
+    def test_certs_diagnostic_patch_unsilences_the_pinned_redirects(self):
+        original = "openssl req -out c.csr -new -key k 2>/dev/null\nopenssl x509 -req -CA a 2>/dev/null\n"
+        with self.assertRaises(ValueError):
+            interop.runner_certs_diagnostic_patch(original)
+        pinned = ("openssl req -x509 2>/dev/null\n"
+                  "openssl req -out c.csr 2>/dev/null\n"
+                  "openssl x509 -req -CA a 2>/dev/null\n"
+                  "openssl x509 -req -CA b 2>/dev/null\n")
+        patched = interop.runner_certs_diagnostic_patch(pinned)
+        self.assertNotIn("2>/dev/null", patched)
+        self.assertEqual(patched.count("2>&1"), 4)
+
     def test_driver_preserves_failed_upstream_receipt(self):
         with tempfile.TemporaryDirectory() as temp:
             runner = Path(temp) / "runner"
@@ -173,6 +211,13 @@ class RunnerTests(unittest.TestCase):
             (runner / "implementations_quic.json").write_text("{}")
             (runner / "testcases_quic.py").write_text("        unresponded = [c for c in challenges if c not in responses]\n")
             (runner / "docker-compose.yml").write_text("image: martenseemann/quic-network-simulator\n")
+            (runner / "testcase.py").write_text("def generate_cert_chain(directory, length=1):\n"
+                                                "        logging.info(\"Unable to create certificates\")\n")
+            (runner / "certs.sh").write_text("#!/usr/bin/env bash\n"
+                                              "openssl req -x509 2>/dev/null\n"
+                                              "openssl req -out c.csr 2>/dev/null\n"
+                                              "openssl x509 -req -CA a.pem 2>/dev/null\n"
+                                              "openssl x509 -req -CA b.pem 2>/dev/null\n")
             output = Path(temp) / "evidence"
             def identity(command, **kwargs):
                 return '[{"Id":"sha256:test-fixture"}]' if command[0] == "docker" else "source-head"
@@ -197,6 +242,13 @@ class RunnerTests(unittest.TestCase):
             (runner / "implementations_quic.json").write_text("{}")
             (runner / "testcases_quic.py").write_text("        unresponded = [c for c in challenges if c not in responses]\n")
             (runner / "docker-compose.yml").write_text("image: martenseemann/quic-network-simulator\n")
+            (runner / "testcase.py").write_text("def generate_cert_chain(directory, length=1):\n"
+                                                "        logging.info(\"Unable to create certificates\")\n")
+            (runner / "certs.sh").write_text("#!/usr/bin/env bash\n"
+                                              "openssl req -x509 2>/dev/null\n"
+                                              "openssl req -out c.csr 2>/dev/null\n"
+                                              "openssl x509 -req -CA a.pem 2>/dev/null\n"
+                                              "openssl x509 -req -CA b.pem 2>/dev/null\n")
             output = Path(temp) / "evidence"
             def identity(command, **kwargs):
                 return '[{"Id":"sha256:test-fixture"}]' if command[0] == "docker" else "source-head"
@@ -352,6 +404,13 @@ class Task173MatrixTests(unittest.TestCase):
                            ("docker-compose.yml", "image: martenseemann/quic-network-simulator\n")):
             (runner / name).write_text(data)
         (runner / "testcases_quic.py").write_text("        unresponded = [c for c in challenges if c not in responses]\n")
+        (runner / "testcase.py").write_text("def generate_cert_chain(directory, length=1):\n"
+                                            "        logging.info(\"Unable to create certificates\")\n")
+        (runner / "certs.sh").write_text("#!/usr/bin/env bash\n"
+                                    "openssl req -x509 2>/dev/null\n"
+                                    "openssl req -out c.csr 2>/dev/null\n"
+                                    "openssl x509 -req -CA a.pem 2>/dev/null\n"
+                                    "openssl x509 -req -CA b.pem 2>/dev/null\n")
         output = Path(temp) / "evidence"
         def identity(command, **kwargs):
             return '[{"Id":"sha256:fixture"}]' if command[:3] == ["docker", "image", "inspect"] else "fixture-version"

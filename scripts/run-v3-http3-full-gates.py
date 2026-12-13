@@ -225,6 +225,14 @@ def validate_network(stage, directory, identities):
         need(observation.get('original_testcases_sha256') == digest(original)
              and observation.get('patched_testcases_sha256') == digest(copied / 'testcases_quic.py')
              and runner.runner_observation_patch(original.read_text()) == (copied / 'testcases_quic.py').read_text(), 'QUIC observation amendment changed')
+        cert_original = copied / 'testcase.original.py'
+        need(observation.get('original_testcase_sha256') == digest(cert_original)
+             and observation.get('patched_testcase_sha256') == digest(copied / 'testcase.py')
+             and runner.runner_cert_diagnostic_patch(cert_original.read_text()) == (copied / 'testcase.py').read_text(), 'QUIC certificate diagnostic amendment changed')
+        certs_original = copied / 'certs.original.sh'
+        need(observation.get('original_certs_sha256') == digest(certs_original)
+             and observation.get('patched_certs_sha256') == digest(copied / 'certs.sh')
+             and runner.runner_certs_diagnostic_patch(certs_original.read_text()) == (copied / 'certs.sh').read_text(), 'QUIC certificate transcript amendment changed')
         for name, record in manifest.get('artifacts', {}).items():
             need(artifact(directory / name)['sha256'] == record['sha256'], 'QUIC artifact hash mismatch')
         need(manifest.get('images', {}).get(identities['server_image']) == identities['server_image_id'], 'endpoint image changed')
