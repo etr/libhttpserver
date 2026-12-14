@@ -78,6 +78,28 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("com.docker.network.bridge.gateway_mode_ipv4: 'nat-unprotected'", compatible)
         self.assertIn("com.docker.network.bridge.gateway_mode_ipv6: 'nat-unprotected'", compatible)
 
+    def test_interface_name_requests_are_stripped_for_engine_compatibility(self):
+        # Round 19: docker compose refuses the interface_name field below
+        # Engine v28.1 at container create, so the pinned shape must strip
+        # to the default attachment-order naming (eth0 first network, eth1
+        # second) any engine provides.
+        source = ("services:\n  sim:\n    networks:\n      leftnet:\n        ipv4_address: 193.167.0.2\n"
+                  "        interface_name: eth0\n      rightnet:\n        interface_name: eth1\n"
+                  "  server:\n    networks:\n      rightnet:\n        interface_name: eth0\n"
+                  "  client:\n    networks:\n      leftnet:\n        interface_name: eth0\n")
+        configured = interop.compose_config(source)
+        self.assertNotIn("interface_name", configured)
+        self.assertIn("        ipv4_address: 193.167.0.2\n      rightnet:\n", configured)
+        for drift in (source + "  iperf_server:\n    networks:\n      rightnet:\n        interface_name: eth0\n",
+                      source.replace("        interface_name: eth1\n", ""),
+                      source.replace("eth1", "eth2")):
+            with self.assertRaises(ValueError):
+                interop.compose_config(drift)
+
+    def test_compose_without_interface_names_is_left_untouched(self):
+        source = "services:\n  sim:\n    networks:\n      leftnet:\n        ipv4_address: 193.167.0.2\n"
+        self.assertEqual(interop.compose_config(source), source)
+
     def test_client_starts_only_after_actual_simulator_control_listener(self):
         source = "services:\n  sim:\n    hostname: sim\n  server:\n    depends_on:\n      - sim\n  client:\n    depends_on:\n      - sim\n"
         configured = interop.compose_config(source)

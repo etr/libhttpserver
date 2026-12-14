@@ -378,6 +378,22 @@ def compose_config(text, direct_routing_compat=False, simulator_image=SIMULATOR)
     text = text.replace("      - SCENARIO=$SCENARIO\n", "      - SCENARIO=$SCENARIO\n      - NS_GLOBAL_VALUE=" + SIMULATOR_GLOBAL_VALUES + "\n")
     if direct_routing_compat:
         text = text.replace("com.docker.network.bridge.enable_ip_masquerade: 'false'", "com.docker.network.bridge.enable_ip_masquerade: 'false'\n      com.docker.network.bridge.gateway_mode_ipv4: 'nat-unprotected'\n      com.docker.network.bridge.gateway_mode_ipv6: 'nat-unprotected'")
+    # The pinned compose requests explicit endpoint names, a field docker
+    # compose refuses below Engine v28.1 with a hard error at container
+    # create (round 19: "interface_name requires Docker Engine v28.1 or
+    # later" on the 28.0.4 runner -- the sim container never started and
+    # both matrix cells were skipped as non-compliant in 0.4s). Docker
+    # assigns these same names by default in attachment order (eth0 first
+    # network, eth1 second), the configuration the upstream runner ran
+    # under for years before the field existed, so stripping is
+    # engine-independent and a semantic no-op for this topology.
+    interface_names = {name: "        interface_name: " + name + "\n" for name in ("eth0", "eth1")}
+    counts = {name: text.count(line) for name, line in interface_names.items()}
+    if any(counts.values()):
+        if counts != {"eth0": 3, "eth1": 1}:
+            raise ValueError("pinned interop interface naming changed")
+        for line in interface_names.values():
+            text = text.replace(line, "")
     if "    hostname: sim\n" in text:
         text = text.replace("    hostname: sim\n", "    hostname: sim\n    healthcheck:\n      test: [CMD-SHELL, \"grep -Eq '00000000:E1E8 +00000000:0000 +0A' /proc/net/tcp\"]\n      interval: 100ms\n      timeout: 1s\n      retries: 100\n")
         before, client = text.split("  client:\n", 1)

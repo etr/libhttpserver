@@ -1,4 +1,20 @@
 Version 3.0.0 - 2026-10-10
+	Strip the pinned interop compose's explicit endpoint names so
+		the interop lane starts on the CI Docker Engine: the
+		pinned docker-compose.yml requests interface_name for the
+		simulator's two networks and the server/client endpoints,
+		and docker compose refuses that field below Engine v28.1
+		with a hard error at container create ("interface_name
+		requires Docker Engine v28.1 or later", round-19 full-gate
+		evidence on the 28.0.4 runner) — the sim container never
+		started and both matrix cells were skipped as server
+		non-compliant 0.4s into the lane's first-ever execution.
+		Docker assigns these same names by default in attachment
+		order (eth0 first network, eth1 second), the configuration
+		the upstream runner ran under for years before the field
+		existed, so compose_config strips the four lines under an
+		exact-shape oracle (3×eth0, 1×eth1) that fails the round
+		loudly if the pinned compose drifts.
 	Repin the QUIC interop runner to the Fedoresko fork at
 		10373d4f: the upstream quic-interop/quic-interop-runner
 		repository became unreachable on 2026-12-14 (404 to the
