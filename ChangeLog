@@ -1,4 +1,13 @@
 Version 3.0.0 - 2026-10-10
+	Repin the QUIC interop runner to the Fedoresko fork at
+		10373d4f: the upstream quic-interop/quic-interop-runner
+		repository became unreachable on 2026-12-14 (404 to the
+		API and to clone while GitHub reported every system
+		operational), the round-18 full job died cloning it in
+		prerequisites, no reachable fork carries the 740c05a pin,
+		and the fork carries the pinned amendment oracles and the
+		complete task173 case set (workflow clone, RUNNER_COMMIT
+		and the task173 matrix record the same sha).
 	Isolate the upstream QUIC interop runner from the provider
 		library environment: the release gates export
 		LD_LIBRARY_PATH=<provider>/lib for the provider-linked

@@ -15,7 +15,12 @@ sys.path.insert(0, str(Path(__file__).parent / 'lib'))
 import release_artifact as release_identity
 ROOT = Path(__file__).resolve().parents[1]
 
-RUNNER_COMMIT = "740c05a10b61d65e8abd3ad38d60898004d335d9"
+# The upstream quic-interop/quic-interop-runner repository became unreachable
+# on 2026-12-14 (404 to the API and to clone while GitHub reported every
+# system operational); the Fedoresko fork carries the pinned amendment
+# oracles and the complete task173 case set. Its master head replaces the
+# 740c05a pin (round-16 certificates fix is runner-content independent).
+RUNNER_COMMIT = "10373d4f80a4d7890a6c7eb58b98ba35e3b0210e"
 CLIENT = "martenseemann/quic-go-interop@sha256:6743eea41cb8d525686eb8f2437e3ac45835740ec87c62728f645cd89e85ab88"
 PROVIDER_RELEASE = "3.5.9"
 PROVIDER_ARCHIVE_SHA256 = "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"

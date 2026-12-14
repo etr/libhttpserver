@@ -446,8 +446,13 @@ jobs:
         python3 -m venv "$RUNNER_TEMP/clients"
         "$RUNNER_TEMP/clients/bin/python" -m pip install -r test/integ/http2-client-requirements.txt -r test/integ/http3-client-requirements.txt websockets==15.0.1
         python3 -m venv "$RUNNER_TEMP/runner-python"
-        git clone https://github.com/quic-interop/quic-interop-runner.git "$RUNNER_TEMP/quic-runner"
-        git -C "$RUNNER_TEMP/quic-runner" checkout --detach 740c05a10b61d65e8abd3ad38d60898004d335d9
+        # The upstream quic-interop/quic-interop-runner repository became
+        # unreachable on 2026-12-14 (404 to API and clone while GitHub
+        # reported every system operational). The Fedoresko fork carries the
+        # pinned amendment oracles and the complete task173 case set; its
+        # master head is the pin recorded in run-v3-quic-interop.py.
+        git clone https://github.com/Fedoresko/quic-interop-runner.git "$RUNNER_TEMP/quic-runner"
+        git -C "$RUNNER_TEMP/quic-runner" checkout --detach 10373d4f80a4d7890a6c7eb58b98ba35e3b0210e
         "$RUNNER_TEMP/runner-python/bin/python" -m pip install -r "$RUNNER_TEMP/quic-runner/requirements.txt"
         git clone https://github.com/summerwind/h2spec.git "$RUNNER_TEMP/h2spec-src"
         git -C "$RUNNER_TEMP/h2spec-src" checkout --detach 70ac2294010887f48b18e2d64f5cccd48421fad1
