@@ -1,4 +1,35 @@
 Version 3.0.0 - 2026-10-10
+	Restore the QUIC interop simulator's interface-name contract
+		when the compose strip leaves the attachment order open:
+		compose below Engine v28.1 attaches a service's networks
+		in unspecified order once the interface_name fields are
+		stripped (stage 37 treated the strip as a semantic no-op
+		because default attachment order was assumed to reproduce
+		the pinned names), and the round-21 roll landed reversed
+		(rightnet on eth0, leftnet on eth1) — the pinned
+		simulator relays every datagram through ns-3 taps bound
+		to the hard-coded names eth0=client-side/eth1=server-side
+		while its run.sh drops kernel-forwarded eth0<->eth1
+		traffic, so the reversal swallowed every client datagram
+		and all 12 quic-interop matrix cells failed on client
+		idle timeouts ("timeout: no recent network activity")
+		while the sim's wait-for-server probe, which never
+		crosses the relay, still succeeded (round-21 full-gate
+		evidence: the server answered the probe with Version
+		Negotiation 150µs after receipt and never saw a client
+		packet; reproduced locally on the pinned image with
+		quic-go/quic-go by attaching the networks in reversed
+		order). The interop driver now binds a
+		sim_interface_fix.sh shim into the pinned simulator
+		container (entrypoint override plus a read-only bind
+		mount, no derived image): it waits for both attachments,
+		detects each interface's side by its composed address,
+		and when reversed swaps the names in place via SIOCSIFNAME
+		(perl ships in the pinned image, iproute2 does not; the
+		rename preserves ifindex, addresses and the bridge
+		attachment) before exec-ing the original run.sh, making
+		the topology attach-order independent; verified locally
+		in both attachment orders.
 	Package the provider OpenSSL libraries inside the QUIC
 		interop endpoint image so the packaged endpoint binary
 		resolves them there: the pinned network-simulator endpoint

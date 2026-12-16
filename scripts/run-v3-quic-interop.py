@@ -26,6 +26,36 @@ PROVIDER_RELEASE = "3.5.9"
 PROVIDER_ARCHIVE_SHA256 = "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a"
 SIMULATOR = "martenseemann/quic-network-simulator@sha256:c23d82a55caffe681b1bdae65d4d30d23e1283141a414a7f02ee56cf15f9c6b9"
 SIMULATOR_GLOBAL_VALUES = "SimulatorImplementationType=ns3::RealtimeSimulatorImpl"
+# The pinned simulator relays every datagram through ns-3 taps bound to
+# hard-coded names (eth0 = client-side/leftnet 193.167.0.2, eth1 =
+# server-side/rightnet 193.167.100.2) and its run.sh drops kernel-forwarded
+# eth0<->eth1 traffic, so the name contract is load-bearing. Compose below
+# Engine v28.1 attaches a service's networks in unspecified order and
+# refuses the interface_name field that would pin them (round 19), and a
+# reversed roll silently blackholes every client datagram (round 21: all 12
+# task173 cells "timeout: no recent network activity" while the sim's own
+# wait-for-server probe - which never crosses the relay - still succeeded;
+# reproduced locally by attaching the networks in reversed order against
+# quic-go/quic-go). The shim restores the upstream name contract by composed
+# address before ns-3 starts, in place via SIOCSIFNAME (perl ships in the
+# pinned image; iproute2 does not), so the topology is attach-order
+# independent. Verified locally on the pinned image in both orders.
+SIM_INTERFACE_FIX = """#!/bin/sh
+set -eu
+i=0
+while ! ifconfig eth1 >/dev/null 2>&1 || ! ifconfig eth0 >/dev/null 2>&1; do
+    i=$((i + 1))
+    [ "$i" -lt 60 ] || { echo 'sim interface fix: interfaces never appeared' >&2; exit 1; }
+    sleep 1
+done
+if ! ifconfig eth0 2>/dev/null | grep -q 'inet 193\\.167\\.0\\.'; then
+    if ifconfig eth1 2>/dev/null | grep -q 'inet 193\\.167\\.0\\.'; then
+        perl -e 'socket(S,2,2,0); for $p (["eth0","simfix0"],["eth1","eth0"],["simfix0","eth1"]) { ioctl(S,0x8923,pack("a16a16",@$p)) or die "SIOCSIFNAME @$p: $!\\n"; }'
+    fi
+fi
+cd /ns3
+exec ./run.sh
+"""
 
 def load_matrix(name="task163"):
     if name == "task173":
@@ -382,11 +412,17 @@ def compose_config(text, direct_routing_compat=False, simulator_image=SIMULATOR)
     # compose refuses below Engine v28.1 with a hard error at container
     # create (round 19: "interface_name requires Docker Engine v28.1 or
     # later" on the 28.0.4 runner -- the sim container never started and
-    # both matrix cells were skipped as non-compliant in 0.4s). Docker
-    # assigns these same names by default in attachment order (eth0 first
-    # network, eth1 second), the configuration the upstream runner ran
-    # under for years before the field existed, so stripping is
-    # engine-independent and a semantic no-op for this topology.
+    # both matrix cells were skipped as non-compliant in 0.4s). Stripping
+    # alone is NOT semantic-preserving: below v28.1 compose attaches a
+    # service's networks in unspecified order (round 21: rightnet landed on
+    # eth0 and leftnet on eth1), and the pinned simulator relays through
+    # hard-coded eth0=client-side/eth1=server-side ns-3 taps while its
+    # run.sh drops kernel-forwarded eth0<->eth1 traffic, so a reversed
+    # attachment blackholes every client datagram (all task173 cells
+    # "timeout: no recent network activity" ~10s in for both peers). The
+    # mounted sim_interface_fix.sh restores the upstream name contract by
+    # composed address before ns-3 starts, keeping the strip
+    # engine-independent and order-safe.
     interface_names = {name: "        interface_name: " + name + "\n" for name in ("eth0", "eth1")}
     counts = {name: text.count(line) for name, line in interface_names.items()}
     if any(counts.values()):
@@ -395,7 +431,7 @@ def compose_config(text, direct_routing_compat=False, simulator_image=SIMULATOR)
         for line in interface_names.values():
             text = text.replace(line, "")
     if "    hostname: sim\n" in text:
-        text = text.replace("    hostname: sim\n", "    hostname: sim\n    healthcheck:\n      test: [CMD-SHELL, \"grep -Eq '00000000:E1E8 +00000000:0000 +0A' /proc/net/tcp\"]\n      interval: 100ms\n      timeout: 1s\n      retries: 100\n")
+        text = text.replace("    hostname: sim\n", "    hostname: sim\n    healthcheck:\n      test: [CMD-SHELL, \"grep -Eq '00000000:E1E8 +00000000:0000 +0A' /proc/net/tcp\"]\n      interval: 100ms\n      timeout: 1s\n      retries: 100\n    entrypoint: [\"/bin/sh\", \"/sim_interface_fix.sh\"]\n    volumes:\n      - ./sim_interface_fix.sh:/sim_interface_fix.sh:ro\n")
         before, client = text.split("  client:\n", 1)
         client = client.replace("    depends_on:\n      - sim\n", "    depends_on:\n      sim:\n        condition: service_healthy\n", 1)
         text = before + "  client:\n" + client
@@ -447,6 +483,9 @@ def main(argv=None):
         shutil.copyfile(ROOT / "scripts/lib/release_artifact.py", runner / "lib/release_artifact.py")
     compose = runner / "docker-compose.yml"
     compose.write_text(compose_config(compose.read_text(), args.docker_direct_routing_compat, simulator_image))
+    # The compose entrypoint override mounts and runs this shim inside the
+    # pinned simulator container; it must exist before run.py invokes compose.
+    (runner / "sim_interface_fix.sh").write_text(SIM_INTERFACE_FIX)
     # -d keeps the runner's DEBUG log on stderr: generate_cert_chain only
     # logs certs.sh output at DEBUG, so the round-15 startup failure
     # ("Unable to create certificates") was unrecoverable from the evidence.

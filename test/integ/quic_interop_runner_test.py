@@ -109,6 +109,32 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("retries: 100", configured)
         self.assertEqual(configured.split("  server:")[1].split("  client:")[0], source.split("  server:")[1].split("  client:")[0])
 
+    def test_simulator_interface_contract_is_restored_by_mounted_shim(self):
+        # Round 21: with interface_name stripped (round 19), compose below
+        # Engine v28.1 attaches the sim's networks in unspecified order and a
+        # reversed roll (rightnet on eth0, leftnet on eth1) blackholes every
+        # client datagram through the hard-coded ns-3 taps. The sim entrypoint
+        # must run the mounted contract fix before ns-3 starts.
+        source = "services:\n  sim:\n    hostname: sim\n  server:\n    depends_on:\n      - sim\n  client:\n    depends_on:\n      - sim\n"
+        configured = interop.compose_config(source)
+        sim_section = configured.split("  server:")[0]
+        self.assertIn('entrypoint: ["/bin/sh", "/sim_interface_fix.sh"]', sim_section)
+        self.assertIn("./sim_interface_fix.sh:/sim_interface_fix.sh:ro", sim_section)
+        self.assertNotIn("sim_interface_fix", source)
+
+    def test_interface_fix_shim_restores_upstream_contract_before_ns3(self):
+        shim = interop.SIM_INTERFACE_FIX
+        # it execs the original entrypoint (nothing else may replace run.sh)
+        self.assertTrue(shim.rstrip().endswith("exec ./run.sh"))
+        self.assertIn("cd /ns3", shim)
+        # it waits for both attachments instead of assuming create-time presence
+        self.assertIn("while ! ifconfig eth1", shim)
+        # it detects the client-side network by its composed address
+        self.assertIn("inet 193\\.167\\.0\\.", shim)
+        # and swaps names in place via SIOCSIFNAME, preserving ifindex/addresses
+        self.assertIn("0x8923", shim)
+        self.assertIn('["eth0","simfix0"],["eth1","eth0"],["simfix0","eth1"]', shim)
+
     def test_clock_compatibility_uses_explicit_immutable_image_only_for_simulator(self):
         source = "services:\n  sim:\n    image: martenseemann/quic-network-simulator\n  client:\n    image: original-client\n"
         patched = "sha256:" + "1" * 64
