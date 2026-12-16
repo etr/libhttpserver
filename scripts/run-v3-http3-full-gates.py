@@ -501,12 +501,27 @@ def build_endpoint_image(args, directory):
     (context / 'quic_interop_endpoint').chmod(0o700)
     shutil.copyfile(ROOT / 'test/interop/quic/run_endpoint.sh', context / 'run_endpoint.sh')
     (context / 'run_endpoint.sh').chmod(0o700)
-    (context / 'Dockerfile').write_text('FROM martenseemann/quic-network-simulator-endpoint@sha256:3b2b9e6fa317da238c8140a7b6d2bf8d4d45a8464b873eecac3ff2a32520b71a\nCOPY quic_interop_endpoint /quic_interop_endpoint\nCOPY run_endpoint.sh /run_endpoint.sh\nENV LIBHTTPSERVER_INTEROP_TEST_MODE=1\nENTRYPOINT ["/run_endpoint.sh"]\n')
+    # The pinned endpoint base image ships OpenSSL 3.0 while the packaged
+    # binary verneed-requests the provider's OPENSSL_3.5.0 symbols (round-20
+    # full: "version `OPENSSL_3.5.0' not found" against the base image's
+    # system libssl). The provider libraries ride along under /providerlib,
+    # the path the linux link bakes as DT_RUNPATH (QUIC_INTEROP_ENDPOINT_LDFLAGS).
+    providerlib = context / 'providerlib'
+    providerlib.mkdir(mode=0o700)
+    for name in ('libssl.so.3', 'libcrypto.so.3'):
+        source = args.provider_prefix / 'lib' / name
+        need(source.is_file(), 'provider shared library missing: ' + str(source))
+        shutil.copyfile(source.resolve(), providerlib / name)
+    (context / 'Dockerfile').write_text('FROM martenseemann/quic-network-simulator-endpoint@sha256:3b2b9e6fa317da238c8140a7b6d2bf8d4d45a8464b873eecac3ff2a32520b71a\nCOPY quic_interop_endpoint /quic_interop_endpoint\nCOPY providerlib/ /providerlib/\nCOPY run_endpoint.sh /run_endpoint.sh\nENV LIBHTTPSERVER_INTEROP_TEST_MODE=1\nENTRYPOINT ["/run_endpoint.sh"]\n')
     row = checked(['docker', 'build', '--pull=false', '--network=none', '-t', args.server_image, context], ROOT, directory / 'image-build', 300)
     image_id = json.loads(tool_receipt(['docker', 'image', 'inspect', args.server_image])['stdout'])[0]['Id']
     endpoint_hash = digest(endpoint)
     observed = tool_receipt(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'sha256sum', image_id, '/quic_interop_endpoint'])
     need(observed['stdout'].split()[0] == endpoint_hash, 'packaged endpoint differs from current build')
+    linked = tool_receipt(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', '/bin/sh', image_id,
+                           '-c', 'ldd /quic_interop_endpoint'])
+    need('/providerlib/libssl.so.3' in linked['stdout'] and '/providerlib/libcrypto.so.3' in linked['stdout'],
+         'packaged endpoint does not resolve OpenSSL from /providerlib')
     return {'server_image': args.server_image, 'server_image_id': image_id,
             'endpoint_sha256': endpoint_hash, 'image_build': row}
 

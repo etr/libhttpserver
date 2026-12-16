@@ -1,4 +1,20 @@
 Version 3.0.0 - 2026-10-10
+	Package the provider OpenSSL libraries inside the QUIC
+		interop endpoint image so the packaged endpoint binary
+		resolves them there: the pinned network-simulator endpoint
+		base image (Ubuntu 24.04) ships system OpenSSL 3.0, whose
+		libssl.so.3 lacks the OPENSSL_3.5.0 version nodes the
+		provider-linked endpoint verneed-requests, and the loader
+		killed the server container at exec ("version
+		`OPENSSL_3.5.0' not found", round-20 full-gate evidence,
+		all 12 quic-interop matrix cells failed for both peers
+		0.4s after the lane's first-ever container start). The
+		endpoint link bakes DT_RUNPATH=/providerlib on Linux
+		(QUIC_INTEROP_ENDPOINT_LDFLAGS, empty on other hosts), the
+		image build copies the provider's resolved
+		libssl.so.3/libcrypto.so.3 under /providerlib, and a new
+		in-image ldd oracle fails the gate loudly if the packaged
+		binary ever resolves OpenSSL outside /providerlib again.
 	Strip the pinned interop compose's explicit endpoint names so
 		the interop lane starts on the CI Docker Engine: the
 		pinned docker-compose.yml requests interface_name for the

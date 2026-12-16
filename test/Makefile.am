@@ -1355,7 +1355,7 @@ noinst_PROGRAMS += quic_interop_endpoint
 quic_interop_endpoint_SOURCES = integ/quic_interop_endpoint.cpp support/http3_network_owner.cpp support/http3_network_lifecycle.cpp support/quic_interop_files.cpp
 quic_interop_endpoint_CPPFLAGS = $(http3_network_owner_CPPFLAGS)
 quic_interop_endpoint_LDADD = $(quic_interop_tls_LDADD)
-quic_interop_endpoint_LDFLAGS = $(tls_io_LDFLAGS)
+quic_interop_endpoint_LDFLAGS = $(tls_io_LDFLAGS) $(QUIC_INTEROP_ENDPOINT_LDFLAGS)
 endif
 EXTRA_DIST += interop/quic/run_endpoint.sh integ/quic_interop_runner_test.py
 EXTRA_DIST += interop/quic/Dockerfile interop/quic/Dockerfile.dockerignore

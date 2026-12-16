@@ -347,6 +347,20 @@ esac
 AC_SUBST([EXTERNAL_READINESS_WRAP_CPPFLAGS])
 AC_SUBST([EXTERNAL_READINESS_WRAP_LDFLAGS])
 
+# The QUIC interop endpoint binary is packaged into the pinned network-simulator
+# endpoint container (test packaging only), whose base image ships OpenSSL 3.0
+# while the private provider is OpenSSL 3.5. The image build copies the provider
+# shared libraries to /providerlib; this runpath makes the packaged binary
+# resolve them there before the container's system directories. Only ELF hosts
+# take the flag; the lane itself runs on Linux CI.
+QUIC_INTEROP_ENDPOINT_LDFLAGS=""
+case $host_os in
+    linux* )
+        QUIC_INTEROP_ENDPOINT_LDFLAGS="-Wl,-rpath,/providerlib"
+        ;;
+esac
+AC_SUBST([QUIC_INTEROP_ENDPOINT_LDFLAGS])
+
 case $host_os in
     darwin* )
         AM_CXXFLAGS="$AM_CXXFLAGS -DDARWIN"
