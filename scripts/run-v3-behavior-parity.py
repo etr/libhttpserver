@@ -363,7 +363,11 @@ def matching_execution(command, suite, log):
     if not isinstance(proof, dict) or not cwd.is_absolute() or not argv or proof.get('suite') != suite:
         return False
     binary = (cwd / argv[-1]).resolve()
-    if binary.name != suite or not binary.is_file():
+    # CreateProcess resolves an extensionless command to <name>.exe, and a
+    # mingw '-o name' link produces exactly that file; POSIX keeps the
+    # extensionless name.
+    names = (suite, suite + '.exe') if os.name == 'nt' else (suite,)
+    if binary.name not in names or not binary.is_file():
         return False
     if len(argv) != 1:
         # The sole supported launcher is the explicitly recorded peer_policy affinity.

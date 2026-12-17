@@ -19,7 +19,24 @@
      02110-1301 USA
 */
 
+#ifndef TEST_UNIT_WEBSOCKET_ENGINE_HELPERS_HPP_
+#define TEST_UNIT_WEBSOCKET_ENGINE_HELPERS_HPP_
+// The rig's only direct socket dependency is the SO_SNDBUF shrink below;
+// every other syscall routes through the pollsys shims in io_poll_sys.hpp.
+// Match that header's Winsock selection so this rig stays includable after
+// windows.h consumers (native_protocol_memory_test.cpp).
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <sys/socket.h>
+#endif
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -36,9 +53,6 @@
 #include "./io_loopback.hpp"
 #include "./websocket_test_helpers.hpp"
 #include "./littletest.hpp"
-
-#ifndef TEST_UNIT_WEBSOCKET_ENGINE_HELPERS_HPP_
-#define TEST_UNIT_WEBSOCKET_ENGINE_HELPERS_HPP_
 // Internal seam keeps scheduling and copy-work assertions out of the public API.
 namespace httpserver::detail {
 struct connection_engine_test_access {
@@ -166,6 +180,17 @@ template<class Predicate> bool until(Predicate pred, std::chrono::milliseconds b
         std::this_thread::yield();
     }
     return true;
+}
+// Shrinks a loopback send buffer so kernel backpressure becomes observable
+// without filling real socket queues. Winsock types option values as char*;
+// POSIX uses void*.
+inline bool shrink_send_buffer(sys::native_socket_t socket, int bytes) {
+#if defined(_WIN32)
+    const char* option = reinterpret_cast<const char*>(&bytes);
+#else
+    const void* option = &bytes;
+#endif
+    return ::setsockopt(socket, SOL_SOCKET, SO_SNDBUF, option, sizeof bytes) == 0;
 }
 struct rig {
     h::server::resource_budget root = h::server::resource_budget::root({});

@@ -94,12 +94,15 @@ def validate_request(root, commit, version):
     subprocess.run([bash, str(root / 'scripts/validate-version.sh'), version], cwd=root, check=True)
 
 
-def verify_download(archive, metadata, run, expected, expected_digest, destination):
+def verify_download(archive, metadata, run, run_created, expected, expected_digest, destination):
     require(str(metadata['id']) == expected['artifact_id'] and metadata['expired'] is False, 'wrong/expired artifact ID')
     require(str(metadata['workflow_run']['id']) == expected['run_id'] and metadata['workflow_run']['head_sha'] == expected['workflow_head'], 'artifact from another workflow source/run')
     require(str(run['id']) == expected['run_id'] and str(run['run_attempt']) == expected['run_attempt']
             and run['repository']['full_name'] == expected['repository'] and run['head_sha'] == expected['workflow_head'], 'wrong repository/source/run attempt')
-    require(datetime.fromisoformat(metadata['created_at']) >= datetime.fromisoformat(run['run_started_at']), 'artifact belongs to an earlier run attempt')
+    # The attempt endpoint's timestamps are attempt-scoped, so a --failed
+    # rerun legitimately re-consumes the digest-pinned attempt-1 artifact;
+    # the freshness anchor is the run-level original creation time.
+    require(datetime.fromisoformat(metadata['created_at']) >= datetime.fromisoformat(run_created), 'artifact belongs to an earlier run')
     from release_artifact import sha256
     digest = 'sha256:' + sha256(archive)
     require(digest == expected_digest == metadata['digest'], 'downloaded artifact digest mismatch')

@@ -62,6 +62,7 @@ class ReleaseContracts(unittest.TestCase):
             with self.subTest(edit=edit), self.assertRaises(ValueError):
                 self.gate.validate_inventory(bad)
 
+    @unittest.skipIf(os.name == 'nt', 'the fake make/native-case/deadline tools and check-examples.sh are POSIX executable scripts, and a deadline kill surfaces as a signal exit; Windows-native equivalents are exercised by the real lanes')
     def test_packaged_example_guard_requires_http3_source_and_rejects_unknown_target(self):
         root = self.directory / 'examples-package'
         (root / 'scripts').mkdir(parents=True)
@@ -300,6 +301,7 @@ class ReleaseContracts(unittest.TestCase):
         row['archive_sha256'] = 'historical'; path.write_text(json.dumps(row))
         with self.assertRaises(ValueError): self.gate.import_platform_receipts(manifest, [path])
 
+    @unittest.skipIf(os.name == 'nt', 'the fake make/native-case/deadline tools and check-examples.sh are POSIX executable scripts, and a deadline kill surfaces as a signal exit; Windows-native equivalents are exercised by the real lanes')
     def test_native_fixture_discovers_success_tool_on_path(self):
         from unittest.mock import patch
         selected = self.directory / 'selected-tools'; selected.mkdir()
@@ -310,6 +312,7 @@ class ReleaseContracts(unittest.TestCase):
         commands = json.loads((self.directory / 'suite-logs/commands.json').read_text())
         self.assertEqual(commands[0]['argv'][0], str(executable))
 
+    @unittest.skipIf(os.name == 'nt', 'the fake make/native-case/deadline tools and check-examples.sh are POSIX executable scripts, and a deadline kill surfaces as a signal exit; Windows-native equivalents are exercised by the real lanes')
     def test_positive_native_suite_cannot_bypass_packaged_library_equivalence(self):
         from types import SimpleNamespace
         from release_execution import ReleaseAttempt
@@ -340,6 +343,7 @@ class ReleaseContracts(unittest.TestCase):
         manifest['stages'][0]['receipt']['gate'] = 'parity'
         with self.assertRaises(ValueError): self.gate.check_tag_ready(manifest)
 
+    @unittest.skipIf(os.name == 'nt', 'the fake make/native-case/deadline tools and check-examples.sh are POSIX executable scripts, and a deadline kill surfaces as a signal exit; Windows-native equivalents are exercised by the real lanes')
     def test_native_fixtures_do_not_require_a_host_timeout_installation(self):
         from unittest.mock import patch
         import release_execution
@@ -373,6 +377,7 @@ class ReleaseContracts(unittest.TestCase):
             attempt.native_check(commands, self.directory, attempt.env, 10)
         self.assertEqual(commands.records, [])
 
+    @unittest.skipIf(os.name == 'nt', 'the fake make/native-case/deadline tools and check-examples.sh are POSIX executable scripts, and a deadline kill surfaces as a signal exit; Windows-native equivalents are exercised by the real lanes')
     def test_cxx_gate_bounds_each_native_test_before_waiting_for_aggregate(self):
         from types import SimpleNamespace
         from release_execution import ReleaseAttempt
@@ -491,6 +496,7 @@ class ReleaseContracts(unittest.TestCase):
             self.assertEqual(row['status'], 'failed')
             (self.directory / 'child.json').unlink(missing_ok=True)
 
+    @unittest.skipIf(os.name == 'nt', 'the fake make/native-case/deadline tools and check-examples.sh are POSIX executable scripts, and a deadline kill surfaces as a signal exit; Windows-native equivalents are exercised by the real lanes')
     def test_timeout_nonzero_and_missing_tool_retain_prior_success_and_logs(self):
         self.manifest = {'stages': []}
         self.run_stage('ok', 'print("success witness")')
@@ -755,6 +761,7 @@ else:
             with self.subTest(output=bad), self.assertRaises(ValueError):
                 checks.native_counts(ROOT, 'task_resume_signal_lifetime', bad, True)
 
+    @unittest.skipIf(os.name == 'nt', 'the fake make/native-case/deadline tools and check-examples.sh are POSIX executable scripts, and a deadline kill surfaces as a signal exit; Windows-native equivalents are exercised by the real lanes')
     def test_package_receipt_survives_later_native_build_and_check(self):
         from types import SimpleNamespace
         from release_execution import ReleaseAttempt

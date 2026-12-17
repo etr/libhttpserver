@@ -426,10 +426,18 @@ LT_BEGIN_AUTO_TEST(io_operation_suite, suspend_races_cross_thread_apply)
                 std::chrono::microseconds(rng() % 100));
             state->apply(hd::io_result{hh::outcome_code::ok, 1, 0});
         });
+        // The applier's sleep is bounded by the host timer granularity (about
+        // 15ms under Win32 Sleep()), so the drain is bounded by wall clock in
+        // addition to spins, and apply's posted resume is drained after the
+        // join instead of being stranded past the last run_one.
+        const auto drain_deadline = std::chrono::steady_clock::now()
+                                  + std::chrono::seconds(2);
         for (int spin = 0; spin < 100000 && once.load() == 0; ++spin) {
+            if (std::chrono::steady_clock::now() >= drain_deadline) break;
             if (!ex.run_one()) std::this_thread::yield();
         }
         applier.join();
+        for (int drain = 0; drain < 1000 && once.load() == 0 && ex.run_one(); ++drain) {}
 
         if (once.load() != 1) {
             LT_FAIL("cross-thread suspend/apply: not delivered exactly once");

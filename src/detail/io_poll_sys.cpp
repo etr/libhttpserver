@@ -325,7 +325,19 @@ native_socket_t open_listener(std::string_view address, std::uint16_t port, std:
         return listener_failure(socket);
     }
     int reuse = 1;
+#if defined(_WIN32)
+    // Winsock's SO_REUSEADDR would forcibly bind a port another socket
+    // is actively serving (Microsoft's socket-security guidance: "All
+    // server applications must set SO_EXCLUSIVEADDRUSE"), silently
+    // splitting one port across two listeners. The exclusive option
+    // keeps the property POSIX SO_REUSEADDR provides here -- a
+    // restarted server rebinds its configured port once the previous
+    // listening socket closed (a listening socket carries no TIME_WAIT
+    // of its own) -- while refusing every bind onto a live listener.
+    ::setsockopt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+#else
     ::setsockopt(socket, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&reuse), sizeof(reuse));
+#endif
     if (!bind_listener(socket, storage)) {
         return listener_failure(socket);
     }

@@ -144,9 +144,12 @@ int main() {
     h::server::server_options options;
     h::server::listener_options listener; listener.address = "127.0.0.1";
     options.add_listener(listener); options.concurrency().workers = 2;
-    // Four live sessions cover the three-peer isolation case and one retiring
-    // predecessor. These are storage charges, not logical queue allowances.
-    constexpr std::size_t sessions = 4, message = 1048576, output = message + 10;
+    // Five live sessions cover the three-peer isolation case and two retiring
+    // predecessors: on a loaded runner the isolation upgrades can arrive while
+    // two predecessor sessions still hold their storage charges (the two
+    // darwin isolation refusals), so the margin budgets that lag. These are
+    // storage charges, not logical queue allowances.
+    constexpr std::size_t sessions = 5, message = 1048576, output = message + 10;
     constexpr std::size_t input_storage = 5 * message + 16384 + 4096 + 256;
     constexpr std::size_t output_storage = 4 * output + 4096 + (8192 + 256) * 4;
     options.budgets().set(h::server::resource::body_buffer_bytes, sessions * input_storage);
@@ -211,7 +214,23 @@ int main() {
     while (std::getline(std::cin, command)) {
         if (command == "STOP") break;
         if (command == "DRAIN" || command == "DRAIN-DROP" || command == "DRAIN-LATE") {
-            auto begun = server.begin_drain(std::chrono::milliseconds(250), ticket);
+            // DRAIN-LATE and DRAIN-DROP expire by design (the client answers
+            // the server Close only in DRAIN, and dropping a ticket leaves
+            // the deadline armed rather than cancelled), and the drain-scope
+            // expiry cancel hook stops every listener, truncating the
+            // in-flight /slow response. DRAIN completes only while its
+            // close handshake AND the 100ms park resume land inside the
+            // budget, so its budget is expiry-bound too: the completion
+            // latency is park-dominated with a load-sensitive tail (104ms
+            // floor, 143ms max under local spinner load), and a loaded
+            // acceptance runner surfaced it past 250ms (2026-12-06 darwin
+            // acceptance for DRAIN-LATE; 2026-12-08 and 2026-12-13 darwin
+            // acceptances for DRAIN-DROP; 2026-12-16 round-22 darwin
+            // acceptance for DRAIN). Every drain budget is therefore the
+            // same 1500ms, still inside the client's 3s transport-close
+            // window and its 10s DRAIN RESULT wait; the client's Close
+            // answer completes DRAIN within it under any observed load.
+            auto begun = server.begin_drain(std::chrono::milliseconds(1500), ticket);
             if (!begun.ok()) {
                 failed = true;
                 break;

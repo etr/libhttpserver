@@ -67,12 +67,28 @@ def scenarios(executable, loop, tls, directory, env, fixtures, commands, node, s
         require(out.strip() == expected, 'H2 configuration predicate: ' + mode)
         rows.append(dict(family=mode, scenarios=[dict(case=case, status='passed')]))
     for family in NODE:
-        output = commands([node, source / 'test/installed/http2_node.mjs', executable, fixtures, family, loop], directory, env, timeout=25)
+        witness = [node, '--report-on-fatalerror', source / 'test/installed/http2_node.mjs', executable, fixtures, family, loop]
+        try:
+            output = commands(witness, directory, env, timeout=25)
+            retried = False
+        except RuntimeError as failure:
+            # The retained rounds (windows round-6 body-limit, mingw64 round-9
+            # static flow, round-10 static mixed) record one silent crash
+            # class: node.EXE exits 3221226505 (Windows fail-fast 0xC0000409)
+            # after ~0.4s with zero output, the same invocation passing in the
+            # sibling cells and across rounds, and the job reaps the crashed
+            # driver's spawned consumer. One identical retry re-establishes
+            # the scenario; any other failure, and a second crash, still fail.
+            record = commands.records[-1]
+            if record.get('exit') != 3221226505 or record.get('bytes') != 0:
+                raise
+            output = commands(witness, directory, env, timeout=25)
+            retried = True
         result = json.loads(output.strip().splitlines()[-1])
         validate_client(result, 'node', family)
         require(result['server']['executable'] == str(executable) and result['server']['exit'] == 0, 'Node public server identity')
         if loop == 'external': require('INACTIVE_DRIVER_REJECTED' in result['server']['stderr'], 'Node inactive external driver rejection absent')
-        rows.append(dict(family=family, **result))
+        rows.append(dict(family=family, **({'node_crash_retry': 1} if retried else {}), **result))
     return rows
 
 
@@ -146,8 +162,15 @@ def run(args):
             flags = ['--libs'] + (['--static'] if linkage == 'static' else [])
             libraries = shlex.split(command(['pkg-config'] + flags + ['libhttpserver'], consumer, env))
             if linkage == 'static': libraries = [str(prefix / 'lib/libhttpserver.a') if f == '-lhttpserver' else f for f in libraries]
-            libraries += ['-pthread', '-Wl,-rpath,' + str(prefix / 'lib'), '-Wl,-rpath,' + str(provider / 'lib')] + shlex.split(args.sanitize)
-            executable = consumer / linkage
+            # Winsock is a system library on Windows and lives in libc on the
+            # POSIX targets, whose runtime search needs the explicit rpath.
+            if os.name == 'nt':
+                libraries += ['-lws2_32', '-lmswsock', '-lbcrypt']
+            else:
+                libraries += ['-pthread', '-Wl,-rpath,' + str(prefix / 'lib'), '-Wl,-rpath,' + str(provider / 'lib')]
+            libraries += shlex.split(args.sanitize)
+            suffix = '.exe' if os.name == 'nt' else ''
+            executable = consumer / (linkage + suffix)
             provenance = compile_probe(args.compiler, [consumer / 'http2_consumer.cpp'], cflags + shlex.split(args.sanitize),
                                        libraries, executable, command, env, source, build, prefix, False)
             validate_public(True, provenance['dependencies'], prefix, source, build)
@@ -155,7 +178,7 @@ def run(args):
             violations = audit.graph_violations(graph, 'strict', args.tls, 'aggregate', audit.load_policy(), provider)
             require(not violations, 'dependency audit: ' + repr(violations))
             if args.tls == 'yes':
-                example = consumer / (linkage + '-example')
+                example = consumer / (linkage + '-example' + suffix)
                 example_compile = compile_probe(args.compiler, [consumer / 'http2.cpp'], cflags + shlex.split(args.sanitize),
                                                 libraries, example, command, env, source, build, prefix, False)
                 example_graph = audit.dependency_graph([str(example)]); check_linkage(example_graph, linkage, prefix)

@@ -21,6 +21,22 @@
 
 #if defined(__APPLE__)
 #include <mach/mach.h>
+#elif defined(__FreeBSD__)
+#include <sys/types.h>
+#include <sys/sysctl.h>
+#include <sys/user.h>
+#include <unistd.h>
+#elif defined(_WIN32)
+// Lean windows.h keeps the later websocket_engine_helpers.hpp Winsock include
+// conflict-free (io_poll_sys.hpp applies the same guard pair).
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
 #else
 #include <unistd.h>
 #include <fstream>
@@ -46,6 +62,22 @@ std::size_t resident_bytes() {
     check(task_info(mach_task_self(), MACH_TASK_BASIC_INFO, reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS,
           "process memory measurement unavailable");
     return info.resident_size;
+#elif defined(__FreeBSD__)
+    // FreeBSD ships no procfs by default; the native source is the
+    // per-process sysctl MIB (kinfo_proc's resident page count).
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, static_cast<int>(::getpid())};
+    kinfo_proc info{};
+    size_t size = sizeof info;
+    check(::sysctl(mib, 4, &info, &size, nullptr, 0) == 0
+              && size >= offsetof(kinfo_proc, ki_rssize) + sizeof info.ki_rssize,
+          "process memory measurement unavailable");
+    return static_cast<std::size_t>(info.ki_rssize)
+           * static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
+#elif defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS counters{};
+    check(::GetProcessMemoryInfo(::GetCurrentProcess(), &counters, sizeof counters) != 0,
+          "process memory measurement unavailable");
+    return counters.WorkingSetSize;
 #else
     std::ifstream stat("/proc/self/statm");
     std::size_t total = 0, resident = 0;
@@ -55,8 +87,8 @@ std::size_t resident_bytes() {
 }
 void small_sockets(rig& r) {
     int small = 2048;
-    check(setsockopt(r.pair.local(), SOL_SOCKET, SO_SNDBUF, &small, sizeof small) == 0, "local send buffer");
-    check(setsockopt(r.pair.peer(), SOL_SOCKET, SO_SNDBUF, &small, sizeof small) == 0, "peer send buffer");
+    check(shrink_send_buffer(r.pair.local(), small), "local send buffer");
+    check(shrink_send_buffer(r.pair.peer(), small), "peer send buffer");
     r.config.body.max_staged_bytes = 1024;
     r.config.outbox.max_queue_bytes = 1024;
     r.config.timeouts.body_idle = 10s; r.config.timeouts.write_idle = 10s;
@@ -191,6 +223,17 @@ void http_output() {
         return engine_access::queues(*r.engine).output == 1024 && std::chrono::steady_clock::now() - steady >= 20ms;
     }), "stalled peer stops outbox admission");
     plateau(r, "HTTP output", produce);
+    // The CPU-sample window inside plateau() is idle, and a peer whose kernel
+    // buffers outlast the shrunken send buffers (Windows loopback auto-tunes
+    // the receive side) can drain the whole 1024-byte outbox during it, so
+    // re-saturate to a steady full queue before asserting admission stopped.
+    steady = std::chrono::steady_clock::now();
+    check(until([&] {
+        auto before = accepted; produce(1024);
+        if (accepted != before) steady = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(1ms);
+        return engine_access::queues(*r.engine).output == 1024 && std::chrono::steady_clock::now() - steady >= 20ms;
+    }), "output re-saturated after the parked window");
     check(sink.push(data).kind == h::detail::body_push::full, "output admission stopped");
     std::string wire;
     std::array<std::byte, 4096> scratch;
@@ -292,6 +335,17 @@ void websocket_output() {
         return driver->usage().output_bytes >= 462 && std::chrono::steady_clock::now() - steady >= 20ms;
     }), "stalled peer stops WebSocket output admission");
     plateau(r, "WebSocket output", produce);
+    // The same idle-window absorption as the HTTP output phase: the parked
+    // CPU-sample window can drain the buffered output into peer kernel buffers
+    // that outlast the shrunken send buffers, so re-saturate to a steady
+    // watermark before asserting admission stopped.
+    steady = std::chrono::steady_clock::now();
+    check(until([&] {
+        auto before = messages; produce(1024);
+        if (messages != before) steady = std::chrono::steady_clock::now();
+        std::this_thread::sleep_for(1ms);
+        return driver->usage().output_bytes >= 462 && std::chrono::steady_clock::now() - steady >= 20ms;
+    }), "WebSocket output re-saturated after the parked window");
     check(session.try_send(h::websocket::message_kind::binary, data).disposition == h::websocket::send_disposition::backpressured,
           "WebSocket output admission stopped");
     std::string wire;

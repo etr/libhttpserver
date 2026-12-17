@@ -310,6 +310,7 @@ void io_poll_backend::rearm_after_would_block(
 void io_poll_backend::hangup_connection(std::uint64_t id,
     const std::shared_ptr<registration_lifetime>& expected) {
     std::vector<std::shared_ptr<op_state>> swept;
+    std::shared_ptr<registration_lifetime> lease;
     {
         std::lock_guard<std::mutex> lock(mu_);
         const auto cit = connections_.find(id);
@@ -318,7 +319,15 @@ void io_poll_backend::hangup_connection(std::uint64_t id,
         if (cit != connections_.end() && cit->second.lifetime) {
             cit->second.dead = true;
             cit->second.lifetime->retired.store(true, std::memory_order_release);
-            cit->second.lifetime.reset();
+            // Take the lease instead of destroying it here: the last
+            // reference closes the descriptor, and that close must not
+            // run under this mutex. A host loop parked in poll on the
+            // registered descriptor pins it, and a close issued before
+            // that poll returns blocks for the rest of the host's wait
+            // window -- with this mutex held (observed on darwin: the
+            // enforce path stalled ~10s inside close while every other
+            // driver caller queued on the mutex).
+            lease = std::move(cit->second.lifetime);
             cit->second.socket = pollsys::k_invalid_socket;
         }
         for (auto it = pending_.begin(); it != pending_.end();) {
@@ -331,7 +340,11 @@ void io_poll_backend::hangup_connection(std::uint64_t id,
             }
         }
     }
+    // Doorbell before dropping the lease: a host waiting on the poll
+    // set leaves the syscall and releases its descriptor pin, so the
+    // close below completes instead of blocking against it.
     notify();
+    lease.reset();
     for (const auto& state : swept) {
         finish_now(state,
                    io_result{http::outcome_code::connection_closed});
