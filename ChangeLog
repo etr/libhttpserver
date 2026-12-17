@@ -1,4 +1,23 @@
 Version 3.0.0 - 2026-10-10
+	Unify the websocket e2e drain budgets at 1500ms so the
+		default DRAIN mode stops racing its own deadline on
+		loaded runners: the drain-scope expiry cancel hook stops
+		every listener and hard-closes the in-flight /slow
+		response, and DRAIN is expiry-bound too — its completion
+		needs the websocket close handshake AND the 100ms park
+		resume inside the budget, a park-dominated latency with a
+		load-sensitive tail (104ms floor, 143ms max under local
+		spinner load; a budget below the park floor truncates
+		deterministically), and the round-22 darwin acceptance
+		runner pushed it past the 250ms tight budget, truncating
+		the response with "unexpected EOF" at the client's
+		in-flight read (run 49891817897, after the same class
+		already fired on DRAIN-LATE 2026-12-06 and DRAIN-DROP
+		2026-12-08/2026-12-13). Every drain budget is now the
+		same 1500ms, still inside the client's 3s transport-close
+		window and 10s DRAIN RESULT wait; the client's Close
+		answer completes DRAIN within it under any observed load
+		and every client assertion is unchanged.
 	Restore the QUIC interop simulator's interface-name contract
 		when the compose strip leaves the attachment order open:
 		compose below Engine v28.1 attaches a service's networks

@@ -269,7 +269,7 @@ blocks.
   still fails the suite; everything after the 101 is never retried.
   New per-connection churn loops should route through the same helper.
 
-### `native_websocket_client.py` — the DRAIN-LATE/DRAIN-DROP hard-stop race (all platforms)
+### `native_websocket_client.py` — the drain hard-stop race: DRAIN, DRAIN-LATE, DRAIN-DROP (all platforms)
 
 - **Symptom**: the DRAIN-LATE case failed with "unexpected EOF" while
   reading the last four bytes of the in-flight `/slow` response
@@ -278,7 +278,11 @@ blocks.
   four preceding rounds. DRAIN-DROP then failed with the identical
   assertion under the tight budget twice — darwin acceptance
   2026-12-08 (run 48043796849) and 2026-12-13 (run 49166421886) —
-  which triggered its inclusion in this repair.
+  which triggered its inclusion in this repair. Default-mode DRAIN —
+  the one sub-case that still kept the tight budget after the earlier
+  repairs — then failed with the identical assertion on the darwin
+  acceptance runner (2026-12-16, run 49891817897), green in every
+  preceding round.
 - **Root cause**: DRAIN-LATE expires by design — the client never
   answers the server Close — and the drain-scope expiry cancel hook
   stops every listener (`server.cpp` `begin_drain`), hard-closing the
@@ -291,14 +295,25 @@ blocks.
   client's receive buffer before that hard stop; a loaded -O0 -g
   runner can surface the 100 ms resume after the 250 ms expiry, and
   the truncation is then the server behaving to its configuration.
-- **Repair in force**: both expiry-bound budgets widen (250 ms →
-  1500 ms, still inside the client's 3 s transport-close window), so
-  the body flush has ~1.4 s of scheduling headroom before the designed
-  hard stop. DRAIN completes its handshake within the deadline, so it
-  keeps the tight budget; every client assertion is unchanged.
+  DRAIN is bound by the same wall from the other side: it completes
+  only while the websocket close handshake AND the 100 ms park resume
+  land inside its budget, so its completion latency is park-dominated
+  with a load-sensitive tail (104 ms floor, 143 ms max under local
+  spinner load; proven causal chain — a budget below the park floor
+  truncates deterministically with `DRAIN RESULT expired` and the
+  identical client assertion), and the round-22 runner pushed that
+  latency past the 250 ms tight budget.
+- **Repair in force**: every drain budget is the same 1500 ms (250 ms
+  → 1500 ms for all three modes, still inside the client's 3 s
+  transport-close window and its 10 s DRAIN RESULT wait), so the body
+  flush has ~1.4 s of scheduling headroom before the designed hard
+  stop and DRAIN's completion handshake has the same margin; every
+  client assertion is unchanged (DRAIN still asserts a completed
+  drain, and the client's Close answer completes it in milliseconds).
   Scenarios asserting in-flight completion across a drain must keep
   the expiry budget comfortably larger than the longest handler park
-  they expect to survive.
+  they expect to survive, and no drain budget may ride on the
+  assumption that the completion handshake is faster than the expiry.
 
 ### `native_websocket_fixture.cpp` — isolation-case session-storage margin (all platforms)
 

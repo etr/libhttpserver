@@ -218,15 +218,19 @@ int main() {
             // the server Close only in DRAIN, and dropping a ticket leaves
             // the deadline armed rather than cancelled), and the drain-scope
             // expiry cancel hook stops every listener, truncating the
-            // in-flight /slow response. The body flush must precede that
-            // hard stop by a margin that tolerates loaded-runner scheduling
-            // of the 100ms park (2026-12-06 darwin acceptance for DRAIN-LATE;
-            // 2026-12-08 and 2026-12-13 darwin acceptances for DRAIN-DROP):
-            // every expiry-bound budget widens to 1500ms, still inside the
-            // client's 3s transport-close window. DRAIN completes its
-            // handshake within the deadline, so it keeps the tight budget.
-            auto begun = server.begin_drain(
-                std::chrono::milliseconds(command == "DRAIN" ? 250 : 1500), ticket);
+            // in-flight /slow response. DRAIN completes only while its
+            // close handshake AND the 100ms park resume land inside the
+            // budget, so its budget is expiry-bound too: the completion
+            // latency is park-dominated with a load-sensitive tail (104ms
+            // floor, 143ms max under local spinner load), and a loaded
+            // acceptance runner surfaced it past 250ms (2026-12-06 darwin
+            // acceptance for DRAIN-LATE; 2026-12-08 and 2026-12-13 darwin
+            // acceptances for DRAIN-DROP; 2026-12-16 round-22 darwin
+            // acceptance for DRAIN). Every drain budget is therefore the
+            // same 1500ms, still inside the client's 3s transport-close
+            // window and its 10s DRAIN RESULT wait; the client's Close
+            // answer completes DRAIN within it under any observed load.
+            auto begun = server.begin_drain(std::chrono::milliseconds(1500), ticket);
             if (!begun.ok()) {
                 failed = true;
                 break;
