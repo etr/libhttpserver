@@ -227,73 +227,22 @@ LT_BEGIN_AUTO_TEST(interop_tls_suite, hq_empty_peer_cid_rebinding_after_server_c
     std::filesystem::remove_all(root);
     interop_unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
 LT_END_AUTO_TEST(hq_empty_peer_cid_rebinding_after_server_cid_rotation)
-LT_BEGIN_AUTO_TEST(interop_tls_suite, peer_key_update_appends_updated_traffic_secrets_to_the_keylog)
-    const auto path = std::filesystem::temp_directory_path() / "task173-update.keys";
-    std::filesystem::remove(path);
-    interop_setenv("LIBHTTPSERVER_INTEROP_TEST_MODE", "1");
-    interop_setenv("SSLKEYLOGFILE", path.string());
-    {
-        owner_test::peer f;
-        f.connect();
-        const auto keylog_lines = [&path]() {
-            std::ifstream keys(path);
-            std::vector<std::string> lines;
-            for (std::string line; std::getline(keys, line);) lines.push_back(line);
-            return lines;
-        };
-        const auto secrets_for = [](const std::vector<std::string>& lines, const char* label) {
-            std::vector<std::string> found;
-            const std::string head(label);
-            for (const auto& line : lines)
-                if (line.compare(0, head.size(), head) == 0) found.push_back(line.substr(head.size() + 1));
-            return found;
-        };
-        const auto before = keylog_lines();
-        const auto server_before = secrets_for(before, "SERVER_TRAFFIC_SECRET_0");
-        const auto client_before = secrets_for(before, "CLIENT_TRAFFIC_SECRET_0");
-        LT_ASSERT(!server_before.empty());
-        LT_ASSERT(!client_before.empty());
-        // The client flips its key phase, so the next packet carries the
-        // flipped bit and the server must promote its read keys and answer
-        // with its own update — the moment the appended records cover.
-        LT_CHECK(f.keys.prepare_next_application_keys(hd::quic_key_direction::write) == hd::quic_crypto_code::ok);
-        LT_CHECK(f.keys.advance_write_keys(true, true) == hd::quic_crypto_code::ok);
-        const std::array<hd::quic_frame, 1> ping{hd::quic_ping_frame{}};
-        f.send(ping, f.address);
-        f.drain(20);
-        LT_CHECK(f.server->failure().empty());
-        const auto after = keylog_lines();
-        const auto server_after = secrets_for(after, "SERVER_TRAFFIC_SECRET_0");
-        const auto client_after = secrets_for(after, "CLIENT_TRAFFIC_SECRET_0");
-        LT_ASSERT_EQ(server_after.size(), server_before.size() + 1);
-        LT_ASSERT_EQ(client_after.size(), client_before.size() + 1);
-        // The server's read direction runs on the client's write secret, so
-        // the appended CLIENT record is exactly the client's phase-1 secret.
-        const auto* flipped = f.keys.keys(hd::quic_key_level::application, hd::quic_key_direction::write);
-        LT_ASSERT(flipped != nullptr);
-        std::string expected;
-        if (flipped) {
-            constexpr char digits[] = "0123456789abcdef";
-            for (const auto byte : flipped->secret.bytes()) {
-                const auto value = static_cast<unsigned char>(byte);
-                expected.push_back(digits[value >> 4]);
-                expected.push_back(digits[value & 0x0F]);
-            }
-        }
-        LT_CHECK(client_after.back().substr(65) == expected);
-        // Both appended records reuse the handshake's client random as the
-        // identifier and carry the suite's hash-width secret; the server
-        // record's secret is new relative to the handshake's.
-        LT_CHECK(client_after.back().size() == 65 + expected.size());
-        LT_CHECK(server_after.back().size() == 65 + expected.size());
-        LT_CHECK(client_after.back().compare(0, 64, client_before.front(), 0, 64) == 0);
-        LT_CHECK(server_after.back().compare(0, 64, client_before.front(), 0, 64) == 0);
-        LT_CHECK(server_after.back().substr(65) != server_before.front().substr(65));
-    }
-    interop_unsetenv("LIBHTTPSERVER_INTEROP_TEST_MODE");
-    interop_unsetenv("SSLKEYLOGFILE");
-    std::filesystem::remove(path);
-LT_END_AUTO_TEST(peer_key_update_appends_updated_traffic_secrets_to_the_keylog)
+LT_BEGIN_AUTO_TEST(interop_tls_suite, peer_key_update_is_answered_with_a_flipped_write_phase)
+    owner_test::peer f;
+    f.connect();
+    // The client flips its key phase: the next packet carries the flipped
+    // bit, and the server must promote its read keys and answer with its
+    // own update — the client observes the answer as its own
+    // read-generation advance.
+    LT_CHECK(f.keys.prepare_next_application_keys(hd::quic_key_direction::write) == hd::quic_crypto_code::ok);
+    LT_CHECK(f.keys.advance_write_keys(true, true) == hd::quic_crypto_code::ok);
+    const std::array<hd::quic_frame, 1> ping{hd::quic_ping_frame{}};
+    f.send(ping, f.address);
+    f.drain(20);
+    LT_CHECK(f.server->failure().empty());
+    LT_CHECK(f.keys.generation(hd::quic_key_direction::write) == 1);
+    LT_CHECK(f.keys.generation(hd::quic_key_direction::read) == 1);
+LT_END_AUTO_TEST(peer_key_update_is_answered_with_a_flipped_write_phase)
 LT_BEGIN_AUTO_TEST_ENV()
     AUTORUN_TESTS()
 LT_END_AUTO_TEST_ENV()

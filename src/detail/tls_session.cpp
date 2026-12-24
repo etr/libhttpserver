@@ -21,7 +21,6 @@
 #include <ctime>
 #include <cstring>
 #include <memory>
-#include <span>
 #include <string>
 #include <stdexcept>
 #include <utility>
@@ -141,17 +140,21 @@ struct tls_session::impl {
         }
 #endif
     }
-    static void write_record(impl* self, const char* data, std::size_t size) noexcept {
-        // data[size] holds the record's newline; the bound keeps the file at
-        // the 1 MiB ceiling every keylog path here fails closed at.
+    static void keylog(const SSL* ssl, const char* line) noexcept {
+        auto* self = state(const_cast<SSL*>(ssl));
+        if (!self || self->keylog_fd < 0) return;
         struct stat info{};
-        if (fstat(self->keylog_fd, &info) != 0 || info.st_size + size + 1 > 1048576) {
+        const auto size = strnlen(line, 1024);
+        if (size == 1024 || fstat(self->keylog_fd, &info) != 0 || info.st_size + size + 1 > 1048576) {
             self->metadata_failed = true;
             return;
         }
+        std::array<char, 1025> record{};
+        std::memcpy(record.data(), line, size);
+        record[size] = '\n';
         std::size_t through = 0;
         while (through < size + 1) {
-            const auto wrote = ::write(self->keylog_fd, data + through, size + 1 - through);
+            const auto wrote = ::write(self->keylog_fd, record.data() + through, size + 1 - through);
             if (wrote < 0 && errno == EINTR) continue;
             if (wrote <= 0) {
                 self->metadata_failed = true;
@@ -159,50 +162,6 @@ struct tls_session::impl {
             }
             through += wrote;
         }
-    }
-    static void keylog(const SSL* ssl, const char* line) noexcept {
-        auto* self = state(const_cast<SSL*>(ssl));
-        if (!self || self->keylog_fd < 0) return;
-        const auto size = strnlen(line, 1024);
-        if (size == 1024) {
-            self->metadata_failed = true;
-            return;
-        }
-        std::array<char, 1025> record{};
-        std::memcpy(record.data(), line, size);
-        record[size] = '\n';
-        write_record(self, record.data(), size);
-    }
-    void append_keylog_secrets(std::span<const std::byte> client_secret, std::span<const std::byte> server_secret) noexcept {
-        // QUIC key updates derive their traffic secrets inside the packet-key
-        // layer, so the SSL keylog callback above never reports them; append
-        // the same three-field NSS records it writes, bound the same way, so
-        // keylog-following analyzers keep decoding past the update. Secret
-        // width follows the negotiated suite's hash (32 or 48 bytes).
-        if (keylog_fd < 0 || !ssl) return;
-        if (client_secret.size() != server_secret.size() || client_secret.empty() || client_secret.size() > 48) return;
-        std::array<unsigned char, 32> random{};
-        if (SSL_get_client_random(ssl, random.data(), random.size()) != random.size()) return;
-        constexpr char digits[] = "0123456789abcdef";
-        std::array<char, 187> record{};
-        const auto append = [&](const char* label, std::span<const std::byte> secret) {
-            std::size_t at = 0;
-            for (const char* it = label; *it; ++it) record[at++] = *it;
-            record[at++] = ' ';
-            for (const auto byte : random) {
-                record[at++] = digits[byte >> 4];
-                record[at++] = digits[byte & 0x0F];
-            }
-            record[at++] = ' ';
-            for (const auto byte : secret) {
-                record[at++] = digits[std::to_integer<unsigned char>(byte) >> 4];
-                record[at++] = digits[std::to_integer<unsigned char>(byte) & 0x0F];
-            }
-            record[at] = '\n';
-            write_record(this, record.data(), at);
-        };
-        append("CLIENT_TRAFFIC_SECRET_0", client_secret);
-        append("SERVER_TRAFFIC_SECRET_0", server_secret);
     }
 #else
     static bool quic_protocol(std::string_view token) { return token == "h3"; }
@@ -568,14 +527,6 @@ void tls_session::handshake_limits(std::chrono::steady_clock::time_point deadlin
 }
 std::shared_ptr<const server::tls_peer_metadata> tls_session::peer_metadata() const { return impl_->peer; }
 tls_negotiated_protocol tls_session::negotiated_protocol() const { return impl_->protocol; }
-void tls_session::keylog_updated_secrets(std::span<const std::byte> client_secret, std::span<const std::byte> server_secret) const {
-#if defined(LIBHTTPSERVER_QUIC_INTEROP_TEST_PROVIDER)
-    impl_->append_keylog_secrets(client_secret, server_secret);
-#else
-    (void)client_secret;
-    (void)server_secret;
-#endif
-}
 tls_session::result tls_session::handshake() {
     ERR_clear_error();
     if (impl_->metadata_failed) return {progress::failed};

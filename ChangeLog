@@ -1,4 +1,30 @@
 Version 3.0.0 - 2026-10-10
+		Run the interop decode on a migration-capable tshark
+			and keep the keylog handshake-only: the round-27
+			replay proved Wireshark stores ONE application secret
+			per direction — a later CLIENT/SERVER_TRAFFIC_
+			SECRET_0 line replaces the earlier (tls13_load_
+			secret's hash lookup) — and derives key updates
+			itself via the "quic ku" rotation, so the appended
+			phase-1 pair poisons the whole-connection decode
+			whenever it is the consumed entry, and the merged
+			log broke both keyupdate cells outright (zero
+			decoded packets, both peers). The rebind-port
+			failure was never the keylog: quic-go uses a
+			zero-length client CID, and tshark 4.2.2 maps such
+			a connection only through the UDP conversation a
+			rebind destroys — locally, the pinned 4.2.2 decodes
+			640 of the round-27 trace's server packets and
+			leaves every rebound-path packet undecodable under
+			all four keylog forms, while 4.4.9 decodes 15,355
+			and shows the first rebound-path packet as the
+			PATH_CHALLENGE the endpoint sent (upstream fixed
+			the migration mapping in 4.4.6). The append and the
+			merge patch are reverted; the interop lane keeps a
+			generation-based regression for the peer key-update
+			response, the full job installs tshark from the
+			wireshark PPA (noble line, 4.6.10), and the
+			interop gate fails closed below 4.4.
 		Merge both endpoints' keylogs for the pinned interop
 			runner's trace decode: round-26 proved the stage-44
 			keylog repair deployed and complete — the quic-go

@@ -55,9 +55,6 @@ class quic_tls_session final {
     std::span<const std::byte> peer_transport_parameter_bytes() const;
     tls_negotiated_protocol negotiated_protocol() const;
     std::shared_ptr<const server::tls_peer_metadata> peer_metadata() const;
-    // Forwards tls_session::keylog_updated_secrets: post-handshake traffic
-    // secrets the SSL callback never reports; see there.
-    void keylog_updated_secrets(std::span<const std::byte> client_secret, std::span<const std::byte> server_secret) const;
     quic_tls_failure failure() const;
 
  private:

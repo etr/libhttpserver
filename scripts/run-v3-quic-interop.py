@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import struct
@@ -330,36 +331,6 @@ def runner_certs_diagnostic_patch(text):
     return text.replace(original, "2>&1")
 
 
-def runner_keylog_merge_patch(text):
-    """quic-go's client keylog stops at the handshake: Go's TLS callback never
-    sees QUIC-layer key updates, so the pinned client-first preference decodes
-    the rebind-port trace without the post-update secrets and the first server
-    probe on every rebound path reads as an undecodable short header (round
-    26: quic-go confirmed the phase-1 update before the 1s rebind, the
-    endpoint's keylog carried the appended phase-1 pair, and the check still
-    ran on the client's 4-secret log). Merge both endpoints' logs when both
-    are valid — the union is the multi-secret keylog form wireshark's
-    first-key-update decode follows, and the merged file rides the retained
-    sim-log evidence either way."""
-    original = """        if self._is_valid_keylog(self._client_keylog_file):
-            logging.debug("Using the client's key log file.")
-            return self._client_keylog_file
-        elif self._is_valid_keylog(self._server_keylog_file):
-            logging.debug("Using the server's key log file.")
-            return self._server_keylog_file
-"""
-    if text.count(original) != 1:
-        raise ValueError("pinned keylog preference changed")
-    amendment = """        if self._is_valid_keylog(self._client_keylog_file) and self._is_valid_keylog(self._server_keylog_file):
-            merged = self._sim_log_dir.name + "/merged-keys.log"
-            with open(self._client_keylog_file) as client, open(self._server_keylog_file) as server, open(merged, "w") as combined:
-                combined.write(client.read() + server.read())
-            logging.debug("Using the merged client and server key log files.")
-            return merged
-""" + original
-    return text.replace(original, amendment)
-
-
 RUNNER_ISOLATED_ENV_VARS = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "V3_PACKAGE_DLL_DIRS")
 
 
@@ -408,6 +379,22 @@ def preflight(runner, output):
         raise ValueError("upstream runner checkout must be clean")
     for command in (["docker", "info"], ["docker", "compose", "version"], ["tshark", "--version"]):
         subprocess.run(command, check=True, capture_output=True, timeout=30)
+    # The rebind-port verdict follows the client through NAT rebinding, and
+    # quic-go picks a zero-length client CID: tshark 4.2.2 (the noble
+    # archive's version) maps such a connection only through the UDP
+    # conversation the rebind destroys, so every server packet on a
+    # rebound path stays undecodable no matter the keylog (verified against
+    # the round-27 cell evidence with the pinned version side by side:
+    # 4.2.2 decodes 640 of that trace's server packets and leaves the first
+    # rebound-path probe undecoded; 4.4.9 decodes 15,355 and shows the
+    # probe as the PATH_CHALLENGE). Upstream fixed the migration mapping in
+    # 4.4.6 ("QUIC dissector breaks when src and dst change"); fail closed
+    # below it rather than run a lane whose verdict the toolchain cannot
+    # compute.
+    version = subprocess.run(["tshark", "--version"], check=True, capture_output=True, text=True, timeout=30).stdout
+    match = re.search(r"TShark \(Wireshark\) (\d+)\.(\d+)", version)
+    if not match or (int(match.group(1)), int(match.group(2))) < (4, 4):
+        raise ValueError("tshark 4.4+ required: QUIC migration decode is blind below it")
 
 
 def simulator_clock_configuration(path):
@@ -500,7 +487,7 @@ def main(argv=None):
     (runner / "implementations_quic.json").write_text(json.dumps(registry, indent=2))
     testcase = runner / "testcase.py"
     shutil.copyfile(testcase, runner / "testcase.original.py")
-    testcase.write_text(runner_keylog_merge_patch(runner_cert_diagnostic_patch(testcase.read_text())))
+    testcase.write_text(runner_cert_diagnostic_patch(testcase.read_text()))
     certs = runner / "certs.sh"
     shutil.copyfile(certs, runner / "certs.original.sh")
     certs.write_text(runner_certs_diagnostic_patch(certs.read_text()))

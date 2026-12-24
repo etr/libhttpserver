@@ -35,12 +35,6 @@ class tls_session final {
     std::shared_ptr<const server::tls_peer_metadata> peer_metadata() const;
     // Unknown until a successful authenticated handshake; owned protocol value.
     tls_negotiated_protocol negotiated_protocol() const;
-    // Appends CLIENT/SERVER_TRAFFIC_SECRET_0 keylog records for post-handshake
-    // traffic secrets: QUIC key updates rekey inside the packet-key layer, so
-    // OpenSSL's callback never reports them and keylog-following analyzers go
-    // blind from the update onward. The client secret is this endpoint's read
-    // direction, the server secret its write. No-op without an active keylog.
-    void keylog_updated_secrets(std::span<const std::byte> client_secret, std::span<const std::byte> server_secret) const;
     result handshake();
     std::shared_ptr<tls_psk_runtime> handshake_runtime() const;
     void handshake_limits(std::chrono::steady_clock::time_point deadline, std::stop_token cancellation);

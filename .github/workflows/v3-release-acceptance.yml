@@ -440,6 +440,13 @@ jobs:
         # default (actions/runner-images#10443; round-13 full job evidence:
         # "unshare: write failed /proc/self/uid_map: Operation not permitted").
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        # The noble archive ships tshark 4.2.2, whose QUIC dissector cannot
+        # follow connection migration for zero-length client CIDs (quic-go
+        # rebind-port cells decode as undecodable short headers no matter
+        # the keylog; upstream fixed the migration mapping in 4.4.6). The
+        # wireshark PPA's noble line carries a capable one, and the interop
+        # gate fails closed below 4.4.
+        sudo add-apt-repository -y ppa:wireshark-dev/stable
         sudo apt-get update
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y clang autoconf automake libtool pkg-config python3-venv perl binutils tshark iproute2 libcurl4-openssl-dev
         python3 scripts/prepare-v3-package-ci.py --output "$RUNNER_TEMP/prerequisites"
