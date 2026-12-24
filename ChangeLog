@@ -1,4 +1,23 @@
 Version 3.0.0 - 2026-10-10
+		Merge both endpoints' keylogs for the pinned interop
+			runner's trace decode: round-26 proved the stage-44
+			keylog repair deployed and complete — the quic-go
+			rebind-port cell's server keylog carried the appended
+			phase-1 pair, and quic-go confirmed its key update
+			before the scenario's first 1s rebind, so the 30-byte
+			PATH_CHALLENGE probe first on every rebound port is a
+			phase-1 packet — yet the check still failed because
+			the pinned runner prefers the client's keylog whenever
+			one exists, and quic-go's stops at the handshake (Go's
+			TLS callback never sees QUIC packet-key updates).
+			The gate now patches the runner's `_keylog_file` after
+			clone (anchor-drift-guarded, the established
+			sim-shim injection idiom) to concatenate both
+			endpoints' logs into the retained sim-log evidence
+			when both are valid: the union is the multi-secret
+			keylog form Wireshark's first-key-update decode
+			follows, and a recurrence reports the exact merged
+			file the check used.
 		Feed post-key-update application secrets to the interop
 			keylog: round-25's task173 quic-interop run proved the
 			endpoint RFC-conformant on the quic-go rebind-port cell

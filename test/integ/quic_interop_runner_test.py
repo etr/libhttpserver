@@ -251,6 +251,25 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn("2>/dev/null", patched)
         self.assertEqual(patched.count("2>&1"), 4)
 
+    def test_keylog_merge_patch_unshadows_post_update_server_secrets(self):
+        original = ("    def _keylog_file(self) -> str:\n"
+                    "        if self._is_valid_keylog(self._client_keylog_file):\n"
+                    "            logging.debug(\"Using the client's key log file.\")\n"
+                    "            return self._client_keylog_file\n"
+                    "        elif self._is_valid_keylog(self._server_keylog_file):\n"
+                    "            logging.debug(\"Using the server's key log file.\")\n"
+                    "            return self._server_keylog_file\n")
+        patched = interop.runner_keylog_merge_patch(original)
+        self.assertIn("merged-keys.log", patched)
+        self.assertIn("Using the merged client and server key log files.", patched)
+        self.assertIn("if self._is_valid_keylog(self._client_keylog_file) and self._is_valid_keylog(self._server_keylog_file):", patched)
+        # The merge branch precedes the untouched client-first and server fallbacks.
+        self.assertLess(patched.index("merged-keys.log"), patched.index("Using the client's"))
+        self.assertEqual(patched.count("return self._client_keylog_file"), 1)
+        self.assertEqual(patched.count("return self._server_keylog_file"), 1)
+        with self.assertRaises(ValueError):
+            interop.runner_keylog_merge_patch("    return None\n")
+
     def test_driver_preserves_failed_upstream_receipt(self):
         with tempfile.TemporaryDirectory() as temp:
             runner = Path(temp) / "runner"
@@ -260,7 +279,14 @@ class RunnerTests(unittest.TestCase):
             (runner / "testcases_quic.py").write_text("        unresponded = [c for c in challenges if c not in responses]\n")
             (runner / "docker-compose.yml").write_text("image: martenseemann/quic-network-simulator\n")
             (runner / "testcase.py").write_text("def generate_cert_chain(directory, length=1):\n"
-                                                "        logging.info(\"Unable to create certificates\")\n")
+                                                "        logging.info(\"Unable to create certificates\")\n"
+                                                "    def _keylog_file(self) -> str:\n"
+                                                "        if self._is_valid_keylog(self._client_keylog_file):\n"
+                                                "            logging.debug(\"Using the client's key log file.\")\n"
+                                                "            return self._client_keylog_file\n"
+                                                "        elif self._is_valid_keylog(self._server_keylog_file):\n"
+                                                "            logging.debug(\"Using the server's key log file.\")\n"
+                                                "            return self._server_keylog_file\n")
             (runner / "certs.sh").write_text("#!/usr/bin/env bash\n"
                                               "openssl req -x509 2>/dev/null\n"
                                               "openssl req -out c.csr 2>/dev/null\n"
@@ -291,7 +317,14 @@ class RunnerTests(unittest.TestCase):
             (runner / "testcases_quic.py").write_text("        unresponded = [c for c in challenges if c not in responses]\n")
             (runner / "docker-compose.yml").write_text("image: martenseemann/quic-network-simulator\n")
             (runner / "testcase.py").write_text("def generate_cert_chain(directory, length=1):\n"
-                                                "        logging.info(\"Unable to create certificates\")\n")
+                                                "        logging.info(\"Unable to create certificates\")\n"
+                                                "    def _keylog_file(self) -> str:\n"
+                                                "        if self._is_valid_keylog(self._client_keylog_file):\n"
+                                                "            logging.debug(\"Using the client's key log file.\")\n"
+                                                "            return self._client_keylog_file\n"
+                                                "        elif self._is_valid_keylog(self._server_keylog_file):\n"
+                                                "            logging.debug(\"Using the server's key log file.\")\n"
+                                                "            return self._server_keylog_file\n")
             (runner / "certs.sh").write_text("#!/usr/bin/env bash\n"
                                               "openssl req -x509 2>/dev/null\n"
                                               "openssl req -out c.csr 2>/dev/null\n"
@@ -453,7 +486,14 @@ class Task173MatrixTests(unittest.TestCase):
             (runner / name).write_text(data)
         (runner / "testcases_quic.py").write_text("        unresponded = [c for c in challenges if c not in responses]\n")
         (runner / "testcase.py").write_text("def generate_cert_chain(directory, length=1):\n"
-                                            "        logging.info(\"Unable to create certificates\")\n")
+                                            "        logging.info(\"Unable to create certificates\")\n"
+                                            "    def _keylog_file(self) -> str:\n"
+                                            "        if self._is_valid_keylog(self._client_keylog_file):\n"
+                                            "            logging.debug(\"Using the client's key log file.\")\n"
+                                            "            return self._client_keylog_file\n"
+                                            "        elif self._is_valid_keylog(self._server_keylog_file):\n"
+                                            "            logging.debug(\"Using the server's key log file.\")\n"
+                                            "            return self._server_keylog_file\n")
         (runner / "certs.sh").write_text("#!/usr/bin/env bash\n"
                                     "openssl req -x509 2>/dev/null\n"
                                     "openssl req -out c.csr 2>/dev/null\n"
