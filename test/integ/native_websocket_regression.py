@@ -43,7 +43,7 @@ def rejected(binary):
     finally:
         if peer is not None:
             peer.close()
-        client.stop(process)
+        client.stop(process, events)
     print('Permanent send rejection / complete 101 / clean close PASS', flush=True)
 
 
@@ -90,7 +90,7 @@ def flood(binary):
         finally:
             peer.close()
     finally:
-        client.stop(process)
+        client.stop(process, events)
     print('Fresh full-size flood / reserved ping control PASS', flush=True)
 
 
@@ -116,7 +116,7 @@ def close_stalled(binary):
     finally:
         if peer is not None:
             peer.close()
-        client.stop(process)
+        client.stop(process, events)
     print('Close while writable stalled / complete pinned frame / one close notification PASS', flush=True)
 
 
@@ -131,7 +131,7 @@ def handler_stop(binary):
     finally:
         if peer is not None:
             peer.close()
-        client.stop(process)
+        client.stop(process, events)
     print('Handler-safe request_stop / joined cleanup PASS', flush=True)
 
 
@@ -158,7 +158,7 @@ def protocol(binary):
     finally:
         if peer is not None:
             peer.close()
-        client.stop(process)
+        client.stop(process, events)
     process, events, port = client.start(binary)
     peer = None
     try:
@@ -169,7 +169,7 @@ def protocol(binary):
     finally:
         if peer is not None:
             peer.close()
-        client.stop(process)
+        client.stop(process, events)
     print('Fragmentation / interleaved control / exact-excess input / parked receive cancellation PASS', flush=True)
 
 
@@ -193,7 +193,7 @@ def admission(binary):
     finally:
         if peer is not None:
             peer.close()
-        client.stop(process)
+        client.stop(process, events)
     print('Low shared budget rejects admission / no session or stranded wait PASS', flush=True)
 
 

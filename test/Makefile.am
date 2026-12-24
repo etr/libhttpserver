@@ -1357,8 +1357,15 @@ quic_interop_endpoint_CPPFLAGS = $(http3_network_owner_CPPFLAGS)
 quic_interop_endpoint_LDADD = $(quic_interop_tls_LDADD)
 quic_interop_endpoint_LDFLAGS = $(tls_io_LDFLAGS) $(QUIC_INTEROP_ENDPOINT_LDFLAGS)
 TESTS += integ/quic_interop_endpoint_loopback_test.py
-EXTRA_DIST += integ/quic_interop_endpoint_loopback_test.py data/quic/interop-loopback-initial.bin
 endif
+# The release snapshot is always built from a TLS-disabled configure (the
+# prepare lane's `make dist`), so conditionally-disted data never reaches
+# the archive while every TLS-enabled lane still lists the test in TESTS —
+# round-24's windows/darwin lanes died at check with "No rule to make
+# target 'integ/quic_interop_endpoint_loopback_test.py'". The wire vector
+# and the lane itself therefore dist unconditionally; only the TESTS
+# registration stays behind the TLS gate.
+EXTRA_DIST += integ/quic_interop_endpoint_loopback_test.py data/quic/interop-loopback-initial.bin
 EXTRA_DIST += interop/quic/run_endpoint.sh integ/quic_interop_runner_test.py
 EXTRA_DIST += interop/quic/Dockerfile interop/quic/Dockerfile.dockerignore
 EXTRA_DIST += interop/quic/Dockerfile.native interop/quic/Dockerfile.native.dockerignore

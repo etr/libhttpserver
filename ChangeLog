@@ -1,4 +1,34 @@
 Version 3.0.0 - 2026-10-10
+	Distribute the interop loopback lane unconditionally so the
+		release snapshot carries it: the acceptance prepare job
+		builds the selected archive from a TLS-disabled configure,
+		and the stage-42 lane rode behind `if NATIVE_V3_TLS` in
+		EXTRA_DIST — conditionally-disted data never enters the
+		dist, while every TLS-enabled lane still listed the test
+		in TESTS, so round-24's windows and darwin make-check runs
+		died at "No rule to make target
+		'integ/quic_interop_endpoint_loopback_test.py'" before a
+		single test executed. The lane and its frozen wire vector
+		now dist unconditionally (TESTS registration stays behind
+		the TLS gate); verified against the exact prepare recipe
+		(--disable-v3-tls --disable-examples + make dist) with
+		both files present in the tarball and the generated
+		TLS-disabled Makefile keeping the test out of TESTS.
+	Pass the event queue through the websocket regression
+		script's teardown asserts too: the round-24 freebsd lane
+		recurred the stage-42 websocket hold inside the regression
+		phase (the client lane passed all twelve scenarios, then
+		`wait_event(events, 'CLOSE 0 ')` timed out after the
+		oversize-message send — the session's on_close never
+		fired, and the fixture exited 1 on its counters), but the
+		stage-42 diagnostic printed an empty trailing field there
+		because the regression script's seven stop() call sites
+		did not pass their events queue. They do now, so the next
+		occurrence reports the ACCEPT/CLOSE/STATS lines it died
+		on from both e2e phases; 40 protocol-case runs under
+		24-spinner single-core starvation stay locally
+		unreproducible, so the hold itself stands at two
+		occurrences awaiting a third with attribution.
 	Stop the interop endpoint's external loop from skipping
 		its poll when a connection deadline is already due: the
 		round-23 acceptance full gate lost all twelve task173
