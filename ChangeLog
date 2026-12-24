@@ -1,5 +1,36 @@
 Version 3.0.0 - 2026-10-10
-	Distribute the interop loopback lane unconditionally so the
+		Feed post-key-update application secrets to the interop
+			keylog: round-25's task173 quic-interop run proved the
+			endpoint RFC-conformant on the quic-go rebind-port cell
+			(the client received and answered four PATH_CHALLENGEs;
+			the endpoint's own capture shows its 30-byte probes
+			first on every rebound port), yet the pinned runner
+			still marked the cell non-compliant because its tshark
+			decode goes blind after quic-go's mid-transfer key
+			update — RFC 9001 §6.1 rekeys inside the packet-key
+			layer via the "quic ku" HKDF label, so OpenSSL's
+			keylog callback, which only ever reports handshake-
+			phase secrets, never sees the phase-1 pair and neither
+			direction decrypts again from the update onward. The
+			provider build now appends CLIENT_TRAFFIC_SECRET_0 and
+			SERVER_TRAFFIC_SECRET_0 records for the updated pair
+			(the quiche/quinn/ngtcp2 convention: identifier = the
+			handshake's client random, secret width following the
+			negotiated suite's hash, 32 or 48 bytes) through the
+			same fail-closed 1 MiB write path the callback uses —
+			the shared record writer is factored out so both paths
+			keep one bound — driven from the owner's respond-to-
+			peer-update site the moment both directions hold the
+			updated generation; the core (non-provider) build
+			compiles the same call as a no-op. Regression:
+			peer_key_update_appends_updated_traffic_secrets_to_
+			the_keylog drives a real protected handshake, flips
+			the client's key phase, and asserts both records land
+			with the handshake's identifier and the exact phase-1
+			secret bytes; it caught the suite's SHA-384 width on
+			first run (the initial 32-byte guard silently dropped
+			every append locally).
+		Distribute the interop loopback lane unconditionally so the
 		release snapshot carries it: the acceptance prepare job
 		builds the selected archive from a TLS-disabled configure,
 		and the stage-42 lane rode behind `if NATIVE_V3_TLS` in

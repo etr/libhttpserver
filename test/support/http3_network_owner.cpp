@@ -174,8 +174,17 @@ bool connection::receive_packet(std::span<const std::byte> packet, const hd::qui
         ++stats_.drops;
         return false;
     }
-    if (active() && space == hd::quic_pn_space::application && keys_.generation(hd::quic_key_direction::read) > keys_.generation(hd::quic_key_direction::write))
+    if (active() && space == hd::quic_pn_space::application && keys_.generation(hd::quic_key_direction::read) > keys_.generation(hd::quic_key_direction::write)) {
         require(keys_.respond_to_peer_update(connected_) == hd::quic_crypto_code::ok, "peer key update response");
+        // The updated application secrets exist only here — OpenSSL's keylog
+        // callback reports handshake derivations — so a keylog-following
+        // analyzer (the interop runner's PATH_CHALLENGE inspection among
+        // them) would go blind from the update onward without this record.
+        const auto* updated_read = keys_.keys(hd::quic_key_level::application, hd::quic_key_direction::read);
+        const auto* updated_write = keys_.keys(hd::quic_key_level::application, hd::quic_key_direction::write);
+        if (updated_read && updated_write)
+            tls_->keylog_updated_secrets(updated_read->secret.bytes(), updated_write->secret.bytes());
+    }
     const auto number = opened.header.packet_number;
     auto receipt = active() ? recovery_.inspect_received(space, number) : hd::quic_receipt::fresh;
     require(receipt != hd::quic_receipt::invalid, "packet receive capacity");

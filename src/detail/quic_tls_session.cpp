@@ -70,5 +70,8 @@ tls_negotiated_protocol quic_tls_session::negotiated_protocol() const {
 std::shared_ptr<const server::tls_peer_metadata> quic_tls_session::peer_metadata() const {
     return failure().code == quic_tls_code::ok ? impl_->tls->peer_metadata() : nullptr;
 }
+void quic_tls_session::keylog_updated_secrets(std::span<const std::byte> client_secret, std::span<const std::byte> server_secret) const {
+    impl_->tls->keylog_updated_secrets(client_secret, server_secret);
+}
 quic_tls_failure quic_tls_session::failure() const { return impl_->callbacks.failure(); }
 }  // namespace httpserver::detail
