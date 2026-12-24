@@ -75,7 +75,7 @@ def wait_event(events, prefix, deadline=10):
     raise AssertionError('missing event: ' + prefix)
 
 
-def stop(process):
+def stop(process, events=None):
     try:
         if process.poll() is None:
             try:
@@ -90,7 +90,26 @@ def stop(process):
             process.kill()
             process.wait(timeout=5)
         process.task122_error_reader.join(timeout=1)
-    assert process.returncode == 0, (process.returncode, ''.join(process.task122_errors))
+    # The round-23 cxx20-off/on acceptance runs (round 23 of the CI repair
+    # branch, 2026-12-17) failed this assert with every scenario green and an
+    # empty fixture stderr: (1, ''). The fixture's own exit line is
+    # `failed || accepted != closed`, and its final "STATS accepted closed"
+    # event lands in this queue where nobody printed it, so that first
+    # occurrence could not be attributed. Drain the trailing events on
+    # failure so the next occurrence reports the counters it died on (and
+    # the CLOSE lines that did or did not land) instead of an empty tuple.
+    trailing = ''
+    if process.returncode != 0 and events is not None:
+        collected = []
+        until = time.monotonic() + 0.5
+        while time.monotonic() < until:
+            try:
+                collected.append(events.get(timeout=0.05))
+            except queue.Empty:
+                if collected:
+                    break
+        trailing = '; '.join(collected[-24:])
+    assert process.returncode == 0, (process.returncode, ''.join(process.task122_errors), trailing)
 
 
 def external(port):
@@ -373,7 +392,7 @@ def handler_drain_case(binary):
         print('Handler-safe drain/would_deadlock/clean Close PASS', flush=True)
     finally:
         peer.close()
-        stop(process)
+        stop(process, events)
 
 
 def drain_case(binary, mode='DRAIN', independent=False):
@@ -428,7 +447,7 @@ def drain_case(binary, mode='DRAIN', independent=False):
             http.close()
         if peer is not None:
             peer.close()
-        stop(process)
+        stop(process, events)
 
 
 def main():
@@ -452,7 +471,7 @@ def main():
             backpressure(port, events)
             isolation_case(port)
     finally:
-        stop(process)
+        stop(process, events)
     handler_drain_case(args.fixture)
     drain_case(args.fixture)
     drain_case(args.fixture, 'DRAIN-LATE')

@@ -1,4 +1,44 @@
 Version 3.0.0 - 2026-10-10
+	Stop the interop endpoint's external loop from skipping
+		its poll when a connection deadline is already due: the
+		round-23 acceptance full gate lost all twelve task173
+		quic-interop cells identically (both peers answered the
+		simulator's WAIT probe with a Version Negotiation, then
+		went silent after the first client Initial; the retained
+		server-side app capture shows one Initial received and
+		nothing read after it). Replaying the exact retained wire
+		datagrams freezes the endpoint deterministically: after
+		the first Initial the earliest connection deadline was due,
+		wait() handed that past deadline to the shared host poll
+		helper, and the helper treats a due limit as an exhausted
+		budget and returns without polling — while the raw poll
+		backend only advances through dispatched IO, so the
+		in-flight server flight and every buffered retransmission
+		stayed pinned and the loop spun without IO until the cell
+		timed out. A due deadline must poll immediately: the park
+		is now clamped strictly past now. A loopback regression
+		lane (integ/quic_interop_endpoint_loopback_test.py, TLS
+		lanes only) drives the real endpoint with the WAIT probe
+		and the picoquic handshake Initial retained from the
+		failing run's capture, asserts the Version Negotiation,
+		the server Initial flight, and that a second WAIT probe
+		still gets answered after the Initial (the pre-fix binary
+		times out on exactly that assertion).
+	Report the websocket fixture's trailing session events in
+		the e2e client's teardown assert so the next CI occurrence
+		of its exit-code failure is attributable: the round-23
+		cxx20-off/on acceptance runs failed stop() with every
+		scenario green and the fixture's counters hidden in the
+		unread event queue — (1, '') could not distinguish the
+		failed flag from an accepted/closed imbalance, and the
+		first occurrence holds under the no-repair-without-
+		recurrence policy (no local reproduction across full-lane
+		runs under 24-spinner single-core starvation, isolation-
+		only replays, and a delayed-close experiment proving
+		stop() drains and joins close callbacks). stop() now
+		drains the fixture's final STATS/CLOSE lines into the
+		assert message (verified against a fake fixture reporting
+		STATS 5 3), with no behavior change on the green path.
 	Unify the websocket e2e drain budgets at 1500ms so the
 		default DRAIN mode stops racing its own deadline on
 		loaded runners: the drain-scope expiry cancel hook stops

@@ -1356,6 +1356,8 @@ quic_interop_endpoint_SOURCES = integ/quic_interop_endpoint.cpp support/http3_ne
 quic_interop_endpoint_CPPFLAGS = $(http3_network_owner_CPPFLAGS)
 quic_interop_endpoint_LDADD = $(quic_interop_tls_LDADD)
 quic_interop_endpoint_LDFLAGS = $(tls_io_LDFLAGS) $(QUIC_INTEROP_ENDPOINT_LDFLAGS)
+TESTS += integ/quic_interop_endpoint_loopback_test.py
+EXTRA_DIST += integ/quic_interop_endpoint_loopback_test.py data/quic/interop-loopback-initial.bin
 endif
 EXTRA_DIST += interop/quic/run_endpoint.sh integ/quic_interop_runner_test.py
 EXTRA_DIST += interop/quic/Dockerfile interop/quic/Dockerfile.dockerignore

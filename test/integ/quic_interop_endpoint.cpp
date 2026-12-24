@@ -301,8 +301,19 @@ struct fixture {
         if (snapshot.next_deadline)
             due = std::min(due, *snapshot.next_deadline);
         // Park at most one second past the earliest due work; the shared
-        // host helper owns the platform poll (WSAPoll on Windows).
-        const auto park = std::min(due, clock_type::now() + std::chrono::milliseconds(1000));
+        // host helper owns the platform poll (WSAPoll on Windows). The helper
+        // treats a limit that is already due as an exhausted budget and
+        // returns without polling, but this raw-backend fixture advances
+        // only through dispatched IO: a submitted send or a buffered
+        // datagram completes in no other turn (round-23 full gate, both
+        // interop peers — the first real Initial armed a due connection
+        // deadline, the skipped poll pinned an in-flight ServerHello send
+        // and every later retransmission in the socket buffer, and the
+        // loop spun without IO until the matrix cell timed out). A due
+        // deadline must therefore poll immediately: clamp the limit
+        // strictly past now instead of skipping the poll.
+        const auto now = clock_type::now();
+        const auto park = std::min(std::max(due, now + std::chrono::milliseconds(1)), now + std::chrono::milliseconds(1000));
         if (!backend.dispatch(v3_host::wait(snapshot, park), clock_type::now()).ok())
             throw std::runtime_error("backend dispatch failed");
         return true;
