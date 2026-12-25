@@ -32,7 +32,9 @@ class AdapterContracts(unittest.TestCase):
         self.root = Path(self.temp.name).resolve()
         self.source = self.root / 'source'
         self.source.mkdir()
-        (self.source / 'unit.cpp').write_text('public source\n')
+        # Bytes, not text: write_text would translate the newline on Windows
+        # and the archived member digest would diverge from the recorded one.
+        (self.source / 'unit.cpp').write_bytes(b'public source\n')
         self.archive = self.root / 'source.tar.gz'
         with tarfile.open(self.archive, 'w:gz') as archive:
             archive.add(self.source, arcname='libhttpserver-3.0.0')
@@ -401,7 +403,10 @@ class AdapterContracts(unittest.TestCase):
             self.assertIsNotNone(context, 'real Clang Darwin driver dry run must produce one selected context')
             self.assertEqual(compiler_sdk.verify(context, compiler), str(metadata))
         self.assertEqual(context['metadata_hex'], metadata.read_bytes().hex())
-        self.assertEqual(list(sdk.iterdir()), [metadata])
+        # str(Path) preserves the input separator style on the msys2
+        # interpreter, so WindowsPath equality across styles is False;
+        # the SDK directory must hold exactly the metadata file name.
+        self.assertEqual([entry.name for entry in sdk.iterdir()], [metadata.name])
 
     def test_sdk_context_is_rechecked_in_actual_compile_working_directory(self):
         import compiler_sdk
@@ -709,6 +714,7 @@ class AdapterContracts(unittest.TestCase):
         self.assertNotIn('H2Client', inspect.getclosurevars(runner.scenarios).unbound,
                          'aggregate/semantic HTTP2 witnesses cannot execute with an unbound client')
 
+    @unittest.skipIf(os.name == 'nt', 'the probe fixture is a POSIX shebang script; Windows TLS lanes drive PE probe executables')
     def test_tls_configuration_commands_do_not_overwrite_profile_logs(self):
         import os
         from package_commands import Commands
@@ -764,7 +770,20 @@ class AdapterContracts(unittest.TestCase):
     def test_runtime_inspection_rejects_unrelated_executable_as_shared_consumer(self):
         from release_package_provenance import validate_runtime
         identity = dict(source=str(Path(__file__).parent.parent), prefix=str(self.root / 'prefix'), tls='no')
-        with self.assertRaises(ValueError): validate_runtime(sys.executable, 'shared', identity)
+        if os.name == 'nt':
+            # The PE walker rejects the unrelated executable first (its own
+            # runtime DLLs do not resolve from an arbitrary directory); the
+            # shared-consumer linkage check only runs on ELF/Mach-O hosts.
+            with self.assertRaises(Exception) as rejected:
+                validate_runtime(sys.executable, 'shared', identity)
+            # validate_runtime loads its own audit module instance, so the
+            # raised AuditError class object differs from a locally imported
+            # one; match on the type name.
+            self.assertTrue(isinstance(rejected.exception, ValueError)
+                            or type(rejected.exception).__name__ == 'AuditError',
+                            repr(rejected.exception))
+        else:
+            with self.assertRaises(ValueError): validate_runtime(sys.executable, 'shared', identity)
 
     def test_installed_h1_gate_is_public_and_dependency_free_to_import(self):
         runner_path = Path(__file__).parent / 'check-v3-public-http1.py'
@@ -818,7 +837,8 @@ class AdapterContracts(unittest.TestCase):
         marker = self.root / 'compiler-commands.jsonl'
         wrapper.write_text('import json, os, sys\n'
             'with open(' + repr(str(marker)) + ', "a") as stream: stream.write(json.dumps(sys.argv[1:]) + "\\n")\n'
-            'argv = ' + repr(compiler) + '\nos.execvp(argv[0], argv + sys.argv[1:])\n')
+            'argv = ' + repr(compiler) + '\n'
+            'import subprocess\nraise SystemExit(subprocess.call(argv + sys.argv[1:]))\n')
         result = subprocess.run([sys.executable, str(Path(__file__).resolve()),
             'AdapterContracts.test_unused_selected_static_archive_cannot_supply_link_identity'],
             env=dict(os.environ, CXX=shlex.join([sys.executable, str(wrapper)])),
@@ -855,11 +875,12 @@ class AdapterContracts(unittest.TestCase):
         from package_commands import Commands
         from package_integration import compile_probe
         command = Commands(directory)
+        probe = directory / ('static.exe' if os.name == 'nt' else 'static')
         compiled = compile_probe(identity['compiler'], [unit], ['-I' + str(Path(identity['prefix']) / 'include')],
-            libraries, directory / 'static', command, os.environ, self.source,
+            libraries, probe, command, os.environ, self.source,
             Path(identity['build']), Path(identity['prefix']), False)
         commands = command.records
-        self.assertEqual(subprocess.run([str(directory / 'static')]).returncode, 2)
+        self.assertEqual(subprocess.run([str(probe)]).returncode, 2)
         identity['archive']['members']['test/installed/consumer.cpp'] = compiled['sources'][str(unit)]
         identity['package'] = {p: bench.artifact(p)['sha256'] for p in identity['package']}
         artifacts = {str(p): bench.artifact(p) for p in directory.iterdir() if p.is_file()}
@@ -874,8 +895,8 @@ class AdapterContracts(unittest.TestCase):
         # The same real consumer succeeds when the selected archive contributes.
         commands[1]['argv'].remove(libraries[0])
         subprocess.run(commands[1]['argv'], check=True, capture_output=True)
-        self.assertEqual(subprocess.run([str(directory / 'static')]).returncode, 1)
-        compiled['artifact_sha256'] = bench.artifact(directory / 'static')['sha256']
+        self.assertEqual(subprocess.run([str(probe)]).returncode, 1)
+        compiled['artifact_sha256'] = bench.artifact(probe)['sha256']
         artifacts = {str(p): bench.artifact(p) for p in directory.iterdir() if p.is_file()}
         if sdk:
             artifacts.update({path: bench.artifact(path) for path in compiler_sdk.artifact_paths(sdk)})

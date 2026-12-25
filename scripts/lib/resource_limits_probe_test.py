@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Task-local plateau receipt checks; no network dependencies required."""
+import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -17,6 +18,7 @@ class Windows(unittest.TestCase):
     def test_bounded_idle_window_is_accepted(self):
         validate_window({'cpu_seconds': .1, 'wall_seconds': 1, 'rss_before': 1048576, 'rss_after': 1048576})
 
+@unittest.skipIf(not hasattr(os, 'sysconf'), 'the probe samples /proc and os.sysconf, which do not exist off Linux')
 class Sampler(unittest.TestCase):
     def read_pair(self, raw, precise):
         fields = ['S'] + ['0'] * 10 + ['17', '23'] + ['0'] * 10

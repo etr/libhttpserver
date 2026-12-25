@@ -20,6 +20,9 @@ import release_artifact as release_identity
 
 ROOT = Path(__file__).resolve().parents[1]
 INVENTORY = ROOT / 'test/conformance/http3/full-gates.json'
+# Generated Makefiles need GNU make; FreeBSD's default `make` is BSD
+# make, so prefer gmake where it exists and fall back to `make`.
+MAKE = shutil.which('gmake') or 'make'
 OFF_SUITES = '''http3_frame http3_settings http3_connection http3_headers http3_exchange
 http3_streaming http3_cancellation http3_qpack http3_qpack_scheduling http3_drain
 http3_fuzz_replay qpack_primitives qpack_field_section qpack_dynamic_table
@@ -166,11 +169,19 @@ def run_process(command, cwd, output, timeout, limit=MAX_ARTIFACT):
         row['failure'] = str(error)
     finally:
         if process and process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
+            # os.killpg does not exist on Windows (no process groups); the
+            # direct child is all this runner spawns, so terminate/kill it.
+            if hasattr(os, 'killpg'):
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
+                if hasattr(os, 'killpg'):
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
                 process.wait(timeout=5)
             row['returncode'] = process.returncode
         row['duration_seconds'] = round(time.monotonic() - start, 3)
@@ -214,6 +225,14 @@ def validate_network(stage, directory, identities):
         need(observation.get('original_testcases_sha256') == digest(original)
              and observation.get('patched_testcases_sha256') == digest(copied / 'testcases_quic.py')
              and runner.runner_observation_patch(original.read_text()) == (copied / 'testcases_quic.py').read_text(), 'QUIC observation amendment changed')
+        cert_original = copied / 'testcase.original.py'
+        need(observation.get('original_testcase_sha256') == digest(cert_original)
+             and observation.get('patched_testcase_sha256') == digest(copied / 'testcase.py')
+             and runner.runner_cert_diagnostic_patch(cert_original.read_text()) == (copied / 'testcase.py').read_text(), 'QUIC certificate diagnostic amendment changed')
+        certs_original = copied / 'certs.original.sh'
+        need(observation.get('original_certs_sha256') == digest(certs_original)
+             and observation.get('patched_certs_sha256') == digest(copied / 'certs.sh')
+             and runner.runner_certs_diagnostic_patch(certs_original.read_text()) == (copied / 'certs.sh').read_text(), 'QUIC certificate transcript amendment changed')
         for name, record in manifest.get('artifacts', {}).items():
             need(artifact(directory / name)['sha256'] == record['sha256'], 'QUIC artifact hash mismatch')
         need(manifest.get('images', {}).get(identities['server_image']) == identities['server_image_id'], 'endpoint image changed')
@@ -374,10 +393,10 @@ def build_configuration(build, tls, sanitized):
 
 def native_stage(build, suites, directory, fixtures=False):
     directory.mkdir(mode=0o700)
-    commands = [checked(['make', '-j4', '-C', build / 'src'], ROOT, directory / 'build')]
+    commands = [checked([MAKE, '-j4', '-C', build / 'src'], ROOT, directory / 'build')]
     targets = suites + (['http3_udp_fixture', 'http3_semantic_parity_fixture', 'quic_interop_endpoint'] if fixtures else [])
     selection = [name + '=' + ' '.join(targets) for name in ('TESTS', 'check_PROGRAMS', 'noinst_PROGRAMS')]
-    commands.append(checked(['make', '-j4', '-C', build / 'test', *selection, *targets], ROOT, directory / 'test-build'))
+    commands.append(checked([MAKE, '-j4', '-C', build / 'test', *selection, *targets], ROOT, directory / 'test-build'))
     results = run_native_suites(build, suites, directory / 'tests')
     results['commands'] = commands
     tls = '#define NATIVE_V3_TLS' in (build / 'config.h').read_text()
@@ -482,12 +501,27 @@ def build_endpoint_image(args, directory):
     (context / 'quic_interop_endpoint').chmod(0o700)
     shutil.copyfile(ROOT / 'test/interop/quic/run_endpoint.sh', context / 'run_endpoint.sh')
     (context / 'run_endpoint.sh').chmod(0o700)
-    (context / 'Dockerfile').write_text('FROM martenseemann/quic-network-simulator-endpoint@sha256:3b2b9e6fa317da238c8140a7b6d2bf8d4d45a8464b873eecac3ff2a32520b71a\nCOPY quic_interop_endpoint /quic_interop_endpoint\nCOPY run_endpoint.sh /run_endpoint.sh\nENV LIBHTTPSERVER_INTEROP_TEST_MODE=1\nENTRYPOINT ["/run_endpoint.sh"]\n')
+    # The pinned endpoint base image ships OpenSSL 3.0 while the packaged
+    # binary verneed-requests the provider's OPENSSL_3.5.0 symbols (round-20
+    # full: "version `OPENSSL_3.5.0' not found" against the base image's
+    # system libssl). The provider libraries ride along under /providerlib,
+    # the path the linux link bakes as DT_RUNPATH (QUIC_INTEROP_ENDPOINT_LDFLAGS).
+    providerlib = context / 'providerlib'
+    providerlib.mkdir(mode=0o700)
+    for name in ('libssl.so.3', 'libcrypto.so.3'):
+        source = args.provider_prefix / 'lib' / name
+        need(source.is_file(), 'provider shared library missing: ' + str(source))
+        shutil.copyfile(source.resolve(), providerlib / name)
+    (context / 'Dockerfile').write_text('FROM martenseemann/quic-network-simulator-endpoint@sha256:3b2b9e6fa317da238c8140a7b6d2bf8d4d45a8464b873eecac3ff2a32520b71a\nCOPY quic_interop_endpoint /quic_interop_endpoint\nCOPY providerlib/ /providerlib/\nCOPY run_endpoint.sh /run_endpoint.sh\nENV LIBHTTPSERVER_INTEROP_TEST_MODE=1\nENTRYPOINT ["/run_endpoint.sh"]\n')
     row = checked(['docker', 'build', '--pull=false', '--network=none', '-t', args.server_image, context], ROOT, directory / 'image-build', 300)
     image_id = json.loads(tool_receipt(['docker', 'image', 'inspect', args.server_image])['stdout'])[0]['Id']
     endpoint_hash = digest(endpoint)
     observed = tool_receipt(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', 'sha256sum', image_id, '/quic_interop_endpoint'])
     need(observed['stdout'].split()[0] == endpoint_hash, 'packaged endpoint differs from current build')
+    linked = tool_receipt(['docker', 'run', '--rm', '--network', 'none', '--entrypoint', '/bin/sh', image_id,
+                           '-c', 'ldd /quic_interop_endpoint'])
+    need('/providerlib/libssl.so.3' in linked['stdout'] and '/providerlib/libcrypto.so.3' in linked['stdout'],
+         'packaged endpoint does not resolve OpenSSL from /providerlib')
     return {'server_image': args.server_image, 'server_image_id': image_id,
             'endpoint_sha256': endpoint_hash, 'image_build': row}
 

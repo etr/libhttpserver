@@ -939,7 +939,13 @@ LT_END_AUTO_TEST(owned_pipe_second_send_rejected_before_writing)
 // the endpoint closes exactly once across all of them.
 LT_BEGIN_AUTO_TEST(response_sources_suite, threaded_pipe_sends_single_winner)
     constexpr int k_threads = 4;
-    const std::string payload = repeating(8192);
+    // The rig writes the whole payload into the pipe before any reader
+    // exists, so the payload must fit every supported kernel pipe
+    // capacity: FreeBSD's default is 8 KiB, and an 8192-byte write hung
+    // there twice (the 2026-10-30 and 2026-11-30 acceptance runs). The
+    // race semantics need only a body that all four threads observe
+    // identically, so 4096 bytes keep a 2x margin.
+    const std::string payload = repeating(4096);
     auto closes = std::make_shared<std::atomic<int>>(0);
     response_definition def;
     LT_CHECK(response_definition::owned_pipe(

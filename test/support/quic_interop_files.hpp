@@ -20,6 +20,11 @@ class files final {
     std::size_t active_files() const;
  private:
     struct request;
+#if defined(_WIN32)
+    // Windows has no directory descriptors: the validated root path
+    // stands in for the POSIX O_DIRECTORY directory fd.
+    std::string root_path_;
+#endif
     int root_ = -1;
     std::map<std::uint64_t, std::unique_ptr<request>> requests_;
 };

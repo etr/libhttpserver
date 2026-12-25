@@ -64,7 +64,11 @@ int main(int argc, char** argv) {
                 io_loopback::write_all(r.pair.peer(), wire.data(), end);
                 require(until([&] { return first.load() == 1; }), c, "admission before EOF");
                 io_loopback::write_all(r.pair.peer(), wire.data() + end, wire.size() - end);
+#if defined(_WIN32)
+                ::shutdown(r.pair.peer(), SD_SEND);
+#else
                 ::shutdown(r.pair.peer(), SHUT_WR);
+#endif
             } else {
                 io_loopback::write_all(r.pair.peer(), wire.data(), wire.size());
             }

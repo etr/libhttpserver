@@ -78,6 +78,28 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("com.docker.network.bridge.gateway_mode_ipv4: 'nat-unprotected'", compatible)
         self.assertIn("com.docker.network.bridge.gateway_mode_ipv6: 'nat-unprotected'", compatible)
 
+    def test_interface_name_requests_are_stripped_for_engine_compatibility(self):
+        # Round 19: docker compose refuses the interface_name field below
+        # Engine v28.1 at container create, so the pinned shape must strip
+        # to the default attachment-order naming (eth0 first network, eth1
+        # second) any engine provides.
+        source = ("services:\n  sim:\n    networks:\n      leftnet:\n        ipv4_address: 193.167.0.2\n"
+                  "        interface_name: eth0\n      rightnet:\n        interface_name: eth1\n"
+                  "  server:\n    networks:\n      rightnet:\n        interface_name: eth0\n"
+                  "  client:\n    networks:\n      leftnet:\n        interface_name: eth0\n")
+        configured = interop.compose_config(source)
+        self.assertNotIn("interface_name", configured)
+        self.assertIn("        ipv4_address: 193.167.0.2\n      rightnet:\n", configured)
+        for drift in (source + "  iperf_server:\n    networks:\n      rightnet:\n        interface_name: eth0\n",
+                      source.replace("        interface_name: eth1\n", ""),
+                      source.replace("eth1", "eth2")):
+            with self.assertRaises(ValueError):
+                interop.compose_config(drift)
+
+    def test_compose_without_interface_names_is_left_untouched(self):
+        source = "services:\n  sim:\n    networks:\n      leftnet:\n        ipv4_address: 193.167.0.2\n"
+        self.assertEqual(interop.compose_config(source), source)
+
     def test_client_starts_only_after_actual_simulator_control_listener(self):
         source = "services:\n  sim:\n    hostname: sim\n  server:\n    depends_on:\n      - sim\n  client:\n    depends_on:\n      - sim\n"
         configured = interop.compose_config(source)
@@ -86,6 +108,32 @@ class RunnerTests(unittest.TestCase):
         self.assertIn("interval: 100ms", configured)
         self.assertIn("retries: 100", configured)
         self.assertEqual(configured.split("  server:")[1].split("  client:")[0], source.split("  server:")[1].split("  client:")[0])
+
+    def test_simulator_interface_contract_is_restored_by_mounted_shim(self):
+        # Round 21: with interface_name stripped (round 19), compose below
+        # Engine v28.1 attaches the sim's networks in unspecified order and a
+        # reversed roll (rightnet on eth0, leftnet on eth1) blackholes every
+        # client datagram through the hard-coded ns-3 taps. The sim entrypoint
+        # must run the mounted contract fix before ns-3 starts.
+        source = "services:\n  sim:\n    hostname: sim\n  server:\n    depends_on:\n      - sim\n  client:\n    depends_on:\n      - sim\n"
+        configured = interop.compose_config(source)
+        sim_section = configured.split("  server:")[0]
+        self.assertIn('entrypoint: ["/bin/sh", "/sim_interface_fix.sh"]', sim_section)
+        self.assertIn("./sim_interface_fix.sh:/sim_interface_fix.sh:ro", sim_section)
+        self.assertNotIn("sim_interface_fix", source)
+
+    def test_interface_fix_shim_restores_upstream_contract_before_ns3(self):
+        shim = interop.SIM_INTERFACE_FIX
+        # it execs the original entrypoint (nothing else may replace run.sh)
+        self.assertTrue(shim.rstrip().endswith("exec ./run.sh"))
+        self.assertIn("cd /ns3", shim)
+        # it waits for both attachments instead of assuming create-time presence
+        self.assertIn("while ! ifconfig eth1", shim)
+        # it detects the client-side network by its composed address
+        self.assertIn("inet 193\\.167\\.0\\.", shim)
+        # and swaps names in place via SIOCSIFNAME, preserving ifindex/addresses
+        self.assertIn("0x8923", shim)
+        self.assertIn('["eth0","simfix0"],["eth1","eth0"],["simfix0","eth1"]', shim)
 
     def test_clock_compatibility_uses_explicit_immutable_image_only_for_simulator(self):
         source = "services:\n  sim:\n    image: martenseemann/quic-network-simulator\n  client:\n    image: original-client\n"
@@ -165,6 +213,67 @@ class RunnerTests(unittest.TestCase):
                 interop.run_bounded(["python3", "-c", "import time; time.sleep(60)"], temp, Path(temp) / "stdout", Path(temp) / "stderr", 0.1)
             self.assertLess(time.monotonic() - started, 12)
 
+    def test_runner_spawn_isolates_provider_library_paths(self):
+        # The gate stages export provider lib dirs for provider-linked builds;
+        # every binary the upstream runner spawns (certs.sh's openssl, docker,
+        # tshark) is a system tool that must keep its own library resolution.
+        with tempfile.TemporaryDirectory() as temp:
+            probe = Path(temp) / "env.txt"
+            with mock.patch.dict(os.environ, {"LD_LIBRARY_PATH": "/provider/lib", "DYLD_LIBRARY_PATH": "/provider/lib",
+                                              "V3_PACKAGE_DLL_DIRS": "/provider/bin", "V3_RELEASE_IDENTITY": "/kept"}):
+                interop.run_bounded(["python3", "-c", "import os,sys; open(sys.argv[1], 'w').write(repr(sorted(os.environ)))", str(probe)],
+                                    temp, Path(temp) / "stdout", Path(temp) / "stderr", 60)
+            environment = eval((Path(temp) / "env.txt").read_text())
+            for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "V3_PACKAGE_DLL_DIRS"):
+                self.assertNotIn(name, environment)
+            self.assertIn("V3_RELEASE_IDENTITY", environment)
+
+    def test_cert_diagnostic_patch_replaces_the_pinned_oracle(self):
+        original = ("def generate_cert_chain(directory: str, length: int = 1):\n"
+                    "    r = subprocess.run(cmd, shell=True)\n"
+                    "        logging.info(\"Unable to create certificates\")\n")
+        patched = interop.runner_cert_diagnostic_patch(original)
+        self.assertNotIn('logging.info("Unable to create certificates")\n', patched)
+        self.assertIn("certs.sh exit %s", patched)
+        self.assertIn("r.stdout.decode", patched)
+        with self.assertRaises(ValueError):
+            interop.runner_cert_diagnostic_patch("logging.info(\"unrelated\")\n")
+
+    def test_certs_diagnostic_patch_unsilences_the_pinned_redirects(self):
+        original = "openssl req -out c.csr -new -key k 2>/dev/null\nopenssl x509 -req -CA a 2>/dev/null\n"
+        with self.assertRaises(ValueError):
+            interop.runner_certs_diagnostic_patch(original)
+        pinned = ("openssl req -x509 2>/dev/null\n"
+                  "openssl req -out c.csr 2>/dev/null\n"
+                  "openssl x509 -req -CA a 2>/dev/null\n"
+                  "openssl x509 -req -CA b 2>/dev/null\n")
+        patched = interop.runner_certs_diagnostic_patch(pinned)
+        self.assertNotIn("2>/dev/null", patched)
+        self.assertEqual(patched.count("2>&1"), 4)
+
+    def test_preflight_rejects_migration_blind_tshark(self):
+        with tempfile.TemporaryDirectory() as temp:
+            runner = Path(temp) / "runner"
+            runner.mkdir()
+            for name in ("run.py", "implementations_quic.json", "docker-compose.yml", "testcase.py", "certs.sh"):
+                (runner / name).write_text("")
+            def git(command, *args, **kwargs):
+                return interop.RUNNER_COMMIT if "rev-parse" in command else ""
+            def tshark(version):
+                def run(command, *args, **kwargs):
+                    return subprocess.CompletedProcess(command, 0, version, b"")
+                return run
+            with mock.patch.object(interop.subprocess, "check_output", side_effect=git), \
+                 mock.patch.object(interop.subprocess, "run", side_effect=tshark("TShark (Wireshark) 4.6.10.\n")):
+                interop.preflight(runner, Path(temp) / "out")
+                self.assertFalse((Path(temp) / "out").exists())
+            for blind in ("TShark (Wireshark) 4.2.2 (Git v4.2.2 packaged as 4.2.2-1.1build3).\n",
+                          "not tshark at all"):
+                with mock.patch.object(interop.subprocess, "check_output", side_effect=git), \
+                     mock.patch.object(interop.subprocess, "run", side_effect=tshark(blind)):
+                    with self.assertRaises(ValueError):
+                        interop.preflight(runner, Path(temp) / "out")
+
     def test_driver_preserves_failed_upstream_receipt(self):
         with tempfile.TemporaryDirectory() as temp:
             runner = Path(temp) / "runner"
@@ -173,6 +282,13 @@ class RunnerTests(unittest.TestCase):
             (runner / "implementations_quic.json").write_text("{}")
             (runner / "testcases_quic.py").write_text("        unresponded = [c for c in challenges if c not in responses]\n")
             (runner / "docker-compose.yml").write_text("image: martenseemann/quic-network-simulator\n")
+            (runner / "testcase.py").write_text("def generate_cert_chain(directory, length=1):\n"
+                                                "        logging.info(\"Unable to create certificates\")\n")
+            (runner / "certs.sh").write_text("#!/usr/bin/env bash\n"
+                                              "openssl req -x509 2>/dev/null\n"
+                                              "openssl req -out c.csr 2>/dev/null\n"
+                                              "openssl x509 -req -CA a.pem 2>/dev/null\n"
+                                              "openssl x509 -req -CA b.pem 2>/dev/null\n")
             output = Path(temp) / "evidence"
             def identity(command, **kwargs):
                 return '[{"Id":"sha256:test-fixture"}]' if command[0] == "docker" else "source-head"
@@ -197,6 +313,13 @@ class RunnerTests(unittest.TestCase):
             (runner / "implementations_quic.json").write_text("{}")
             (runner / "testcases_quic.py").write_text("        unresponded = [c for c in challenges if c not in responses]\n")
             (runner / "docker-compose.yml").write_text("image: martenseemann/quic-network-simulator\n")
+            (runner / "testcase.py").write_text("def generate_cert_chain(directory, length=1):\n"
+                                                "        logging.info(\"Unable to create certificates\")\n")
+            (runner / "certs.sh").write_text("#!/usr/bin/env bash\n"
+                                              "openssl req -x509 2>/dev/null\n"
+                                              "openssl req -out c.csr 2>/dev/null\n"
+                                              "openssl x509 -req -CA a.pem 2>/dev/null\n"
+                                              "openssl x509 -req -CA b.pem 2>/dev/null\n")
             output = Path(temp) / "evidence"
             def identity(command, **kwargs):
                 return '[{"Id":"sha256:test-fixture"}]' if command[0] == "docker" else "source-head"
@@ -352,6 +475,13 @@ class Task173MatrixTests(unittest.TestCase):
                            ("docker-compose.yml", "image: martenseemann/quic-network-simulator\n")):
             (runner / name).write_text(data)
         (runner / "testcases_quic.py").write_text("        unresponded = [c for c in challenges if c not in responses]\n")
+        (runner / "testcase.py").write_text("def generate_cert_chain(directory, length=1):\n"
+                                            "        logging.info(\"Unable to create certificates\")\n")
+        (runner / "certs.sh").write_text("#!/usr/bin/env bash\n"
+                                    "openssl req -x509 2>/dev/null\n"
+                                    "openssl req -out c.csr 2>/dev/null\n"
+                                    "openssl x509 -req -CA a.pem 2>/dev/null\n"
+                                    "openssl x509 -req -CA b.pem 2>/dev/null\n")
         output = Path(temp) / "evidence"
         def identity(command, **kwargs):
             return '[{"Id":"sha256:fixture"}]' if command[:3] == ["docker", "image", "inspect"] else "fixture-version"

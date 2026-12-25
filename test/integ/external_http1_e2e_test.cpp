@@ -26,6 +26,7 @@
 #include <deque>
 #include <mutex>
 #include <span>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -61,6 +62,17 @@ struct host_server {
                 const auto failure_deadline = clock_type::now() + 10s;
                 while (!stopping.load()) {
                     auto snapshot = server.readiness()->interests();
+                    last_snapshot_sockets = static_cast<int>(snapshot.sockets.size());
+                    last_snapshot_wake = snapshot.wake.has_value() ? 1 : 0;
+                    last_snapshot_deadline = snapshot.next_deadline.has_value() ? 1 : 0;
+                    if (snapshot.next_deadline) {
+                        ++snapshots_with_deadline;
+                        const auto delta = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            *snapshot.next_deadline - clock_type::now()).count();
+                        if (min_deadline_delta_ms < 0 || delta < min_deadline_delta_ms) {
+                            min_deadline_delta_ms = delta;
+                        }
+                    }
                     {
                         std::lock_guard lock(mu);
                         if (replay_requested) {
@@ -81,9 +93,15 @@ struct host_server {
                         }
                         for (const auto& socket : snapshot.sockets) retained.push_back(socket);
                     }
+                    const auto wait_begin = clock_type::now();
                     auto events = v3_host::wait(snapshot, failure_deadline);
+                    last_wait_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        clock_type::now() - wait_begin).count();
+                    if (last_wait_ms > max_wait_ms) max_wait_ms = last_wait_ms;
+                    ++waits;
                     if (clock_type::now() >= failure_deadline) {
                         failed.store(true);
+                        exit_reason = 1;
                         break;
                     }
                     if (events.empty()) ++empty_dispatches;
@@ -95,13 +113,19 @@ struct host_server {
                         events.insert(events.end(), replay.begin(), replay.end());
                         replay.clear();
                     }
+                    const auto dispatch_begin = clock_type::now();
                     const auto result = server.readiness()->dispatch(events, clock_type::now());
+                    last_dispatch_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        clock_type::now() - dispatch_begin).count();
+                    if (last_dispatch_ms > max_dispatch_ms) max_dispatch_ms = last_dispatch_ms;
+                    ++dispatches;
                     if (!result.ok() && !stopping.load()) {
                         failed.store(true);
+                        exit_reason = 2;
                         break;
                     }
                 }
-            } catch (...) { failed.store(true); }
+            } catch (...) { failed.store(true); exit_reason = 3; }
         });
         return true;
     }
@@ -126,6 +150,16 @@ struct host_server {
     std::vector<srv::socket_interest> retained;
     std::vector<srv::readiness_event> replay;
     std::thread thread;
+    // Loop-health bookkeeping for the failure diagnostic below; written
+    // by the loop thread and read only after stop() joins it.
+    int exit_reason = 0;  // 0=stopped 1=failure-deadline 2=dispatch-not-ok 3=exception
+    int waits = 0, dispatches = 0, snapshots_with_deadline = 0;
+    int64_t min_deadline_delta_ms = -1;
+    int64_t max_wait_ms = -1, last_wait_ms = -1;
+    int64_t max_dispatch_ms = -1, last_dispatch_ms = -1;
+    int last_snapshot_sockets = -1;
+    int last_snapshot_wake = -1;
+    int last_snapshot_deadline = -1;
 };
 
 srv::sync_response response(std::string_view text) {
@@ -214,11 +248,36 @@ LT_BEGIN_AUTO_TEST(external_http1_suite, published_header_deadline_drives_empty_
     LT_ASSERT(client.connect(fx.server.get_bound_port(0)));
     LT_CHECK(client.send("GET /incomplete"));
     std::deque<raw_http::observed_response> seen;
-    LT_CHECK(client.receive_close(seen));
+    const auto receive_begin = clock_type::now();
+    const bool closed = client.receive_close(seen);
+    const auto receive_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        clock_type::now() - receive_begin).count();
+    LT_CHECK(closed);
     LT_CHECK(seen.empty());
     LT_CHECK(fx.empty_dispatches.load() > 0);
     fx.stop();
     LT_CHECK(!fx.failed.load());
+    // Failure-path diagnosability: one line naming where the header
+    // deadline stopped being honored (timer never armed vs swept but
+    // never enforced vs host-loop dispatch failure).
+    if (!closed || !seen.empty() || fx.empty_dispatches.load() == 0 || fx.failed.load()) {
+        std::ostringstream diag;
+        diag << "hd-diag exit=" << fx.exit_reason
+             << " closed=" << closed
+             << " receive_ms=" << receive_ms
+             << " waits=" << fx.waits
+             << " empty=" << fx.empty_dispatches.load()
+             << " wake=" << fx.wake_dispatches.load()
+             << " disp=" << fx.dispatches
+             << " max_wait_ms=" << fx.max_wait_ms
+             << " max_disp_ms=" << fx.max_dispatch_ms
+             << " snapshots_deadline=" << fx.snapshots_with_deadline
+             << " min_deadline_delta_ms=" << fx.min_deadline_delta_ms
+             << " last_sockets=" << fx.last_snapshot_sockets
+             << " last_wake=" << fx.last_snapshot_wake
+             << " last_deadline=" << fx.last_snapshot_deadline;
+        LT_FAIL(diag.str());
+    }
 LT_END_AUTO_TEST(published_header_deadline_drives_empty_dispatch)
 
 LT_BEGIN_AUTO_TEST(external_http1_suite, reconnect_replayed_callbacks_and_host_driven_drain)

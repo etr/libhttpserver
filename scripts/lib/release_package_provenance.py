@@ -28,11 +28,17 @@ def validate_compile(compiled, linkage, identity, artifacts, commands):
     public_units = ('examples/', 'test/installed/', 'test/examples/')
     members = {digest for name, digest in identity['archive']['members'].items() if name.startswith(public_units)}
 
+    # Identity is decided on normalized forms: on Windows the recorded keys and
+    # a freshly resolved path can carry different separator styles (msys2
+    # python preserves unix separators), so exact string membership misses.
+    lookup = {os.path.normcase(os.path.normpath(key)): key for key in artifacts}
+
     def bound(path, digest=None):
         path = str(Path(path).resolve())
-        require(path in artifacts, 'unbound compile artifact: ' + path)
-        verify_artifact(artifacts[path])
-        require(digest is None or artifacts[path]['sha256'] == digest, 'compile digest differs: ' + path)
+        key = lookup.get(os.path.normcase(os.path.normpath(path)))
+        require(key is not None, 'unbound compile artifact: ' + path)
+        verify_artifact(artifacts[key])
+        require(digest is None or artifacts[key]['sha256'] == digest, 'compile digest differs: ' + path)
 
     for path, digest in sources.items():
         require(digest in members, 'source outside supplied archive')

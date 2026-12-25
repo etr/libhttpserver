@@ -187,6 +187,20 @@ For native Windows binaries, use the MinGW64 shell instead.
         ;;
 esac
 
+# Static OpenSSL on POSIX platforms requires the dynamic-loader library at
+# link time; Windows resolves its loader through the system runtime and
+# provides no libdl.
+AS_IF([test "x$is_windows" = xyes], [V3_TLS_DL_LIBS=""], [V3_TLS_DL_LIBS="-ldl"])
+AC_SUBST([V3_TLS_DL_LIBS])
+
+# Programs that link the raw static v3core archive bypass libtool's
+# dependency propagation, and the global LDFLAGS carrying NETWORK_LIBS
+# precede the objects on automake link lines, so the Windows network
+# libraries must ride the program LDADD explicitly, after the archive.
+# POSIX libc resolves socket symbols implicitly.
+AS_IF([test "x$is_windows" = xyes], [V3_NETWORK_LIBS="$NETWORK_LIBS"], [V3_NETWORK_LIBS=""])
+AC_SUBST([V3_NETWORK_LIBS])
+
 # Checks for header files.
 AC_CHECK_HEADER([stdint.h],[],[AC_MSG_ERROR("stdint.h not found")])
 AC_CHECK_HEADER([inttypes.h],[],[AC_MSG_ERROR("inttypes.h not found")])
@@ -332,6 +346,20 @@ case $host_os in
 esac
 AC_SUBST([EXTERNAL_READINESS_WRAP_CPPFLAGS])
 AC_SUBST([EXTERNAL_READINESS_WRAP_LDFLAGS])
+
+# The QUIC interop endpoint binary is packaged into the pinned network-simulator
+# endpoint container (test packaging only), whose base image ships OpenSSL 3.0
+# while the private provider is OpenSSL 3.5. The image build copies the provider
+# shared libraries to /providerlib; this runpath makes the packaged binary
+# resolve them there before the container's system directories. Only ELF hosts
+# take the flag; the lane itself runs on Linux CI.
+QUIC_INTEROP_ENDPOINT_LDFLAGS=""
+case $host_os in
+    linux* )
+        QUIC_INTEROP_ENDPOINT_LDFLAGS="-Wl,-rpath,/providerlib"
+        ;;
+esac
+AC_SUBST([QUIC_INTEROP_ENDPOINT_LDFLAGS])
 
 case $host_os in
     darwin* )
