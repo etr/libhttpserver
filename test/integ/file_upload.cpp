@@ -28,6 +28,7 @@
 #define MKDIR(path) mkdir(path, 0755)
 #endif
 #include <cassert>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <fstream>
@@ -298,7 +299,8 @@ class print_file_upload_resource : public http_resource {
 // Raw multipart bytes preserve the missing name attribute; curl_mime would
 // supply a name and conceal this malformed-input regression.
 // libcurl requires long for POSTFIELDSIZE and the response-code output.
-static std::pair<CURLcode, long> send_raw_multipart(int port, const string& body) {  // NOLINT(runtime/int)
+static std::pair<CURLcode, long> send_raw_multipart(int port, const string& body,  // NOLINT(runtime/int)
+                                                    long timeout_s = 5L) {  // NOLINT(runtime/int)
     CURL* curl = curl_easy_init();
     const string url = "http://127.0.0.1:" + std::to_string(port) + "/anything";
     curl_slist* headers = curl_slist_append(nullptr,
@@ -307,7 +309,7 @@ static std::pair<CURLcode, long> send_raw_multipart(int port, const string& body
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.data());
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));  // NOLINT(runtime/int)
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 5L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_s);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION,
         +[](char*, size_t size, size_t count, void*) -> size_t { return size * count; });
     const CURLcode result = curl_easy_perform(curl);
@@ -1118,6 +1120,47 @@ LT_BEGIN_AUTO_TEST(file_upload_suite, unnamed_multipart_file_keeps_server_alive)
     ws.stop();
     curl_global_cleanup();
 LT_END_AUTO_TEST(unnamed_multipart_file_keeps_server_alive)
+
+// GHSA-qvw3-v7p6-7hg7 regression: one multipart file part used to re-copy
+// the whole accumulated value on every ~32 KB chunk MHD delivered
+// (O(chunks^2)), so a single 32 MB upload pinned a worker for tens of
+// seconds before routing or auth ran. Continuation chunks now append in
+// place, so the whole upload must complete in roughly transfer time.
+LT_BEGIN_AUTO_TEST(file_upload_suite, large_multipart_upload_completes_quickly)
+    curl_global_init(CURL_GLOBAL_ALL);
+    webserver ws{create_webserver(0)};
+    ws.on_get("/hello", [](const http_request&) {
+        return http_response::string("hello");
+    });
+    ws.start(false);
+    LT_CHECK_EQ(ws.is_running(), true);
+    const int port = ws.get_bound_port();
+    // 32 MiB in one named file part, POSTed to an unregistered path: the
+    // body is post-processed before routing, so the 404 still pays the
+    // accumulation cost (that is the reported attack shape).
+    const string data(static_cast<size_t>(32) << 20, 'A');
+    const string body = "--BOUNDARY\r\nContent-Disposition: form-data; "
+        "name=\"f\"; filename=\"big\"\r\n\r\n" + data + "\r\n--BOUNDARY--\r\n";
+    const auto started = std::chrono::steady_clock::now();
+    const auto result = send_raw_multipart(port, body, /*timeout_s=*/60L);
+    const int64_t elapsed_ms = std::chrono::duration_cast<
+        std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started).count();
+    LT_CHECK_EQ(result.first, CURLE_OK);
+    LT_CHECK_EQ(result.second, 404L);
+    // Linear assembly plus loopback transfer of 32 MiB stays under a
+    // second; the quadratic code needed 19-70 s of server time. 8 s
+    // leaves headroom for slow CI runners while still failing hard on
+    // any return of the re-copy-per-chunk behavior.
+    LT_CHECK_LT(elapsed_ms, static_cast<int64_t>(8000));
+    // The daemon still answers afterwards.
+    const auto followup = send_raw_multipart(port,
+        "--BOUNDARY\r\nContent-Disposition: form-data; name=\"f\"\r\n"
+        "\r\nok\r\n--BOUNDARY--\r\n");
+    LT_CHECK_EQ(followup.first, CURLE_OK);
+    ws.stop();
+    curl_global_cleanup();
+LT_END_AUTO_TEST(large_multipart_upload_completes_quickly)
 
 LT_BEGIN_AUTO_TEST_ENV()
     AUTORUN_TESTS()

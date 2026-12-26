@@ -134,14 +134,25 @@ MHD_Result upload_pipeline::process_file_upload(detail::connection_context* conn
 
 MHD_Result upload_pipeline::iterate_file(detail::connection_context* conn,
         const char* key, const char* filename, const char* content_type,
-        const char* transfer_encoding, const char* data, size_t size) {
+        const char* transfer_encoding, const char* data, uint64_t off,
+        size_t size) {
     // MHD supplies a null key for file parts without a name attribute.
     // Ignore them before touching either the memory or disk upload target.
     if (key == nullptr) return MHD_YES;
     try {
         if (config_.file_upload_target != FILE_UPLOAD_DISK_ONLY) {
-            conn->request->set_arg_flat(key,
-                std::string(conn->request->get_arg(key)) + std::string(data, size));
+            // Store the first chunk with set_arg_flat and append continuation
+            // chunks in place via grow_last_arg, exactly like the no-file
+            // branch (handle_post_form_arg). Re-copying the whole value on
+            // every chunk — set_arg_flat(key, get_arg(key) + chunk) — made a
+            // value delivered in N chunks cost O(1+2+...+N): one 32 MB part
+            // pinned a worker for ~19 s of CPU before routing or auth ran
+            // (GHSA-qvw3-v7p6-7hg7).
+            if (off > 0) {
+                conn->request->grow_last_arg(key, std::string(data, size));
+            } else {
+                conn->request->set_arg_flat(key, std::string(data, size));
+            }
         }
         if (*filename != '\0'
                 && config_.file_upload_target != FILE_UPLOAD_MEMORY_ONLY) {

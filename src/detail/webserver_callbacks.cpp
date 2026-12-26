@@ -574,7 +574,7 @@ MHD_Result webserver_impl::post_iterator(void *cls, enum MHD_ValueKind kind,
         return upload_pipeline::handle_post_form_arg(conn, key, data, size, off);
     }
     return conn->ws->impl_->upload_.iterate_file(
-        conn, key, filename, content_type, transfer_encoding, data, size);
+        conn, key, filename, content_type, transfer_encoding, data, off, size);
 }
 
 }  // namespace detail
