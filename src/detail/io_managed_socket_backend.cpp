@@ -395,6 +395,12 @@ void io_managed_socket_backend::dispatch_batch(std::uint64_t token,
     }
     for (std::size_t i = 0; i < batch.size(); ++i) {
         const auto& op = batch[i];
+        // A cancel/release that won between selection and this dispatch has
+        // already delivered this op's terminal result; stepping it now would
+        // touch its retired buffer (and steal the bytes a later op needs).
+        // The claim_terminal guard in finish_locked keeps this skip a no-op on
+        // the detached production path, where retires cannot reach the batch.
+        if (op->is_terminal()) continue;
         completions done;
         if (!lease) {
             std::lock_guard<std::mutex> lock(mu_);

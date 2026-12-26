@@ -71,6 +71,20 @@ zero-error validation on every run. Diagnostics retained under
       every other integrity layer passing) rejected by exactly the parity
       floor. Nonlocal platform checks belong to CI and the v3 PR.
 
+- [x] CI round 1 (PR #384): every failing lane — native no/yes, package
+      validation linux/macos, darwin, freebsd — traced to ONE dropped guard.
+      The old dispatch skipped ops retired between selection and dispatch via
+      pending-membership; the detach rework stepped them, so a mid-batch
+      cancelled op's retired buffer received the bytes and the next op starved
+      (a 5s hang). `selected_batch_cancel_and_release_never_touch_retired_
+      buffers` is the regression that caught it on every platform
+      (io_epoll_backend on linux/freebsd lanes, io_kqueue_backend on
+      macos/darwin). Fix: `op->is_terminal()` skip at the top of
+      dispatch_batch's per-op loop — the retire path already delivered the
+      terminal result, and claim_terminal keeps the skip a no-op on the
+      detached production path. Lesson: local gates must run the unit suites
+      of every changed file, not only the socket-level e2e lanes.
+
 **Honest boundary:** v2's h1 ceiling (~29.5k+ RPS) still exceeds v3's best mode
 (~13k). The remaining gap is the shared engine cost measured above, not the
 dispatch path — queued as Stage 2 toward the all-axes objective.

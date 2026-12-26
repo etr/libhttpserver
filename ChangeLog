@@ -41,7 +41,28 @@ Version 3.0.0 - 2026-10-10
 			python-bound and never saw the collapse; a
 			coherent convoy-shaped receipt (0.31x, every
 			other integrity layer passing) is rejected by
-			exactly that floor.
+			exactly that floor. CI round 1 caught what the
+			local socket-level gates missed: the rework had
+			dropped the old dispatch's pending-membership
+			guard, so an op retired (cancel/release)
+			between selection and dispatch was still
+			stepped — its retired buffer received the bytes
+			and the next op starved — and the epoll and
+			kqueue suites' selected-batch
+			cancel-and-release test caught it on every
+			failing lane (io_epoll_backend on native
+			no/yes, linux and freebsd; io_kqueue_backend on
+			macos/darwin).
+			dispatch_batch now skips ops whose terminal
+			result a retire path already delivered
+			(op_state::is_terminal() at the top of the
+			per-op loop); claim_terminal keeps the skip a
+			no-op on the detached production path, where
+			retires cannot reach the batch. Local: the
+			epoll suite 956/956 with the 5s hang gone, the
+			adjacent io_backend_contract/io_operation/
+			io_connection_owner/native_http1_parity suites
+			green, driver smoke 8/8 cells green.
 		Run the interop decode on a migration-capable tshark
 			and keep the keylog handshake-only: the round-27
 			replay proved Wireshark stores ONE application secret
