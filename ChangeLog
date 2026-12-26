@@ -62,7 +62,33 @@ Version 3.0.0 - 2026-10-10
 			epoll suite 956/956 with the 5s hang gone, the
 			adjacent io_backend_contract/io_operation/
 			io_connection_owner/native_http1_parity suites
-			green, driver smoke 8/8 cells green.
+			green, driver smoke 8/8 cells green. CI round 2
+			(native no/yes and linux cleared; macos/darwin/
+			freebsd still red) exposed the stronger contract
+			the kqueue suite pins and the epoll suite does
+			not, its inflight-cancel-release test: a
+			cancel/release must BLOCK while a stream
+			transfer is in flight, so its caller can assume the
+			op's buffer is out of use when the retire returns
+			ok. mu_ used to fence this by holding the syscall.
+			The unlocked transfer now names the connection in
+			inflight_ under mu_ before releasing the lock;
+			request_cancel/release_connection wait that
+			connection out on transfer_done_, close/shutdown
+			wait any transfer out and then set closed_ and
+			sweep in the SAME critical section (no gap for a
+			new transfer to start in), and the would-block
+			tail is restored to pending_ in the completion
+			section so a fence-released retire finds the ops —
+			between-op gaps stay winnable by retires, which
+			keeps the round-1 fix's selected-batch semantics.
+			Re-measured with the fence: managed 12,144 RPS at
+			8 parallel clients vs external 18,016 (external
+			itself swung 12k-18k across repeat runs; managed
+			holds 0.67-1.09x), the gate smoke at parity, all
+			cancel-heavy suites green (websocket e2e with
+			parked-receive cancellation, h1-tls parity, quic
+			native owner, peer policy, cookie wire).
 		Run the interop decode on a migration-capable tshark
 			and keep the keylog handshake-only: the round-27
 			replay proved Wireshark stores ONE application secret

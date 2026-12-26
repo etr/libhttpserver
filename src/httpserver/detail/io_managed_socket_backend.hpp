@@ -10,6 +10,7 @@
 #define SRC_HTTPSERVER_DETAIL_IO_MANAGED_SOCKET_BACKEND_HPP_
 
 #include <chrono>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -81,7 +82,7 @@ class io_managed_socket_backend : public io_socket_backend {
     static bool wants_event(const op_state& op, std::uint32_t events);
     std::vector<std::shared_ptr<op_state>> collect_event_locked(std::uint64_t id, std::uint32_t events) const;
     void dispatch_batch(std::uint64_t token, const std::vector<std::shared_ptr<op_state>>& batch);
-    void rearm_after_would_block(std::uint64_t token, const std::vector<std::shared_ptr<op_state>>& batch, std::size_t from);
+    void await_inflight(std::uint64_t id);
     bool accept_locked(const std::shared_ptr<op_state>& op,
                        const std::shared_ptr<registration>& lease, completions& done);
     std::pair<std::size_t, bool> transfer_stream(pollsys::native_socket_t socket, const op_state& op);
@@ -93,6 +94,10 @@ class io_managed_socket_backend : public io_socket_backend {
     static thread_local io_managed_socket_backend* current_driver_;
     std::mutex join_mu_;
     mutable std::mutex mu_;
+    // Names the connection whose stream transfer runs outside mu_; retires
+    // (cancel/release/close) wait it out on transfer_done_. 0 = none in flight.
+    std::uint64_t inflight_ = 0;
+    std::condition_variable transfer_done_;
     std::unordered_map<op_state*, std::shared_ptr<op_state>> pending_;
     std::unordered_map<std::uint64_t, std::shared_ptr<registration>> connections_;
     std::unordered_map<std::uint64_t, std::uint64_t> tokens_;

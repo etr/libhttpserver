@@ -85,6 +85,24 @@ zero-error validation on every run. Diagnostics retained under
       detached production path. Lesson: local gates must run the unit suites
       of every changed file, not only the socket-level e2e lanes.
 
+- [x] CI round 2 (PR #384): native no/yes and linux cleared; macos/darwin/
+      freebsd still red on ONE kqueue test the epoll suite has no twin of —
+      `inflight_cancel_release_wait_for_socket_and_buffer_lease` pins the
+      retire fence: a cancel/release must BLOCK while a stream transfer is in
+      flight (its caller then owns the buffer). mu_ used to provide that by
+      holding the syscall. Fix: the transfer names its connection in
+      `inflight_` under mu_ before releasing the lock; `request_cancel`/
+      `release_connection` wait that connection out on `transfer_done_`;
+      `shutdown()` waits any transfer out and sets `closed_` + sweeps in the
+      same critical section; the would-block tail is restored to pending_ in
+      the completion section so a fence-released retire finds the ops, while
+      between-op gaps stay winnable by retires (round-1 semantics kept).
+      Re-measured: managed 12,144 @8 clients vs external 18,016 (external
+      swung 12k–18k across runs; managed holds 0.67–1.09×), gate smoke at
+      parity, all cancel-heavy suites green (ws e2e parked-receive
+      cancellation, h1-tls parity, quic native owner, peer policy, cookie
+      wire, epoll suite 34/34).
+
 **Honest boundary:** v2's h1 ceiling (~29.5k+ RPS) still exceeds v3's best mode
 (~13k). The remaining gap is the shared engine cost measured above, not the
 dispatch path — queued as Stage 2 toward the all-axes objective.
