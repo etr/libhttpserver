@@ -100,6 +100,7 @@ void io_managed_socket_backend::submit(op_state& op) {
 }
 
 http::outcome_code io_managed_socket_backend::request_cancel(op_state& target) {
+    await_inflight(target.connection());
     completions done;
     http::outcome_code result;
     {
@@ -192,6 +193,7 @@ void io_managed_socket_backend::retire_locked(std::uint64_t id, completions& don
 }
 
 void io_managed_socket_backend::release_connection(std::uint64_t id) {
+    await_inflight(id);
     completions done;
     {
         std::lock_guard<std::mutex> lock(mu_);
@@ -229,7 +231,11 @@ std::size_t io_managed_socket_backend::close() {
 std::size_t io_managed_socket_backend::shutdown() {
     completions done;
     {
-        std::lock_guard<std::mutex> lock(mu_);
+        // Quiet the in-flight transfer before closing: the wait and the
+        // closed_ sweep share one critical section, so no new transfer can
+        // start in the gap and every op resolves with the closed result.
+        std::unique_lock<std::mutex> lock(mu_);
+        transfer_done_.wait(lock, [&] { return inflight_ == 0; });
         if (closed_) return 0;
         done.reserve(pending_.size());
         while (!pending_.empty()) {
@@ -368,28 +374,93 @@ std::vector<std::shared_ptr<op_state>> io_managed_socket_backend::collect_event_
     return batch;
 }
 
+void io_managed_socket_backend::await_inflight(std::uint64_t id) {
+    // Retires must not observe the mid-transfer window: the op is out of
+    // pending_, its buffer is in use, and its result belongs to the transfer.
+    // mu_ used to fence this by holding the syscall; the unlocked transfer
+    // names the connection instead. id 0 fences any transfer.
+    std::unique_lock<std::mutex> lock(mu_);
+    transfer_done_.wait(lock, [&] { return id == 0 ? inflight_ == 0 : inflight_ != id; });
+}
+
 void io_managed_socket_backend::dispatch_batch(std::uint64_t token,
     const std::vector<std::shared_ptr<op_state>>& batch) {
+    if (batch.empty()) return;
     std::shared_ptr<registration> lease;
+    std::uint64_t connection = 0;
     {
         std::lock_guard<std::mutex> lock(mu_);
         const auto found = tokens_.find(token);
-        if (closed_ || found == tokens_.end()) return;
-        lease = connections_.at(found->second);
+        if (!closed_ && found != tokens_.end()) {
+            connection = found->second;
+            lease = connections_.at(connection);
+        }
     }
-    bool read_blocked = false;
-    bool write_blocked = false;
-    for (const auto& op : batch) {
+    for (std::size_t i = 0; i < batch.size(); ++i) {
+        const auto& op = batch[i];
+        // A cancel/release that won a between-op gap has already delivered
+        // this op's terminal result; stepping it now would touch its retired
+        // buffer (and steal the bytes a later op needs).
+        if (op->is_terminal()) continue;
         completions done;
-        {
+        if (!lease) {
+            std::lock_guard<std::mutex> lock(mu_);
+            finish_locked(op, closed_result(), done);
+            deliver(done);
+            continue;
+        }
+        if (op->kind() != io_op_kind::read && op->kind() != io_op_kind::write) {
             std::lock_guard<std::mutex> lock(mu_);
             // Cancel/release can win between operations, including selected ones.
-            if (closed_ || !tokens_.contains(token)) break;
-            if (!pending_.contains(op.get())) continue;
-            bool& blocked = (op->kind() == io_op_kind::write || op->kind() == io_op_kind::udp_send) ? write_blocked : read_blocked;
-            if (!blocked) blocked = !step_locked(op, lease, done);
+            if (closed_ || !tokens_.contains(token)) finish_locked(op, closed_result(), done);
+            else step_locked(op, lease, done);
+            deliver(done);
+            continue;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            if (closed_ || !tokens_.contains(token)) {
+                finish_locked(op, closed_result(), done);
+                deliver(done);
+                continue;
+            }
+            inflight_ = connection;
+        }
+        // Stream transfers run their kernel call outside mu_: workers submit
+        // every op under the same mutex, so a read/write syscall under the
+        // lock serializes the whole submission path behind one connection's
+        // transfer (the managed mode's saturation ceiling). The batch is
+        // detached from pending_ in dispatch_ready, so submit cannot see
+        // these ops mid-transfer; the lease keeps the fd alive; claim_terminal
+        // keeps the completion single-shot. Retires stay fenced: inflight_
+        // makes cancel/release/close wait the transfer out, and the
+        // completion section below restores a would-block tail to pending_
+        // under the same lock, so a fence-released retire finds the ops.
+        const auto result = transfer_stream(lease->socket, *op);
+        const bool empty = op->kind() == io_op_kind::read
+            ? std::get<read_payload>(op->payload()).buffer.empty()
+            : std::get<write_payload>(op->payload()).bytes.empty();
+        const bool blocked = result.first == 0 && !result.second && !empty;
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            inflight_ = 0;
+            transfer_done_.notify_all();
+            if (blocked) {
+                // Would-block: restore the tail of the batch (this op
+                // included) to pending_ so the next readiness re-collects it;
+                // a close that raced into the transfer window resolves the
+                // tail instead. Terminal ops are left alone: a retire won a
+                // between-op gap and already delivered their result.
+                for (std::size_t j = i; j < batch.size(); ++j) {
+                    if (closed_ || !tokens_.contains(token)) finish_locked(batch[j], closed_result(), done);
+                    else if (!batch[j]->is_terminal()) pending_.emplace(batch[j].get(), batch[j]);
+                }
+            } else {
+                complete_stream_locked(op, lease, result, done);
+            }
         }
         deliver(done);
+        if (blocked) return;
     }
 }
 
@@ -431,6 +502,11 @@ void io_managed_socket_backend::dispatch_ready(std::uint64_t token, std::uint32_
         if (closed_ || found == tokens_.end()) return;
         connections_.at(found->second)->armed &= ~disabled;
         batch = collect_event_locked(found->second, directions);
+        // Detach the batch the way the poll backend takes its directions:
+        // while these ops are out of pending_, submit/cancel/release cannot
+        // see them, so their socket syscalls can run without mu_ in
+        // dispatch_batch.
+        for (const auto& op : batch) pending_.erase(op.get());
     }
     dispatch_batch(token, batch);
 }

@@ -1,4 +1,94 @@
 Version 3.0.0 - 2026-10-10
+		Repair the managed loop's saturation lock convoy and
+			gate the ceiling with a parallel-client lane:
+			callgrind showed the managed mode executing 11%
+			fewer instructions than external for identical
+			work while running 2.3-2.6x slower under
+			parallel-client load — the deficit was
+			synchronization, not compute; the managed dispatch
+			ran every stream read/write syscall under mu_,
+			the same mutex every worker submit() contends on,
+			while the poll backend detaches its batch
+			(take_direction_locked) and steps unlocked.
+			dispatch_ready now detaches the event batch from
+			pending_ under the same invariant (while ops are
+			out of pending_, submit/cancel/release cannot see
+			them), stream transfers run their kernel call
+			outside mu_ with the registration lease keeping
+			the fd alive and claim_terminal keeping
+			completions single-shot, and would-block tails
+			rearm through rearm_after_would_block mirroring
+			the poll backend. Measured: managed saturation
+			13,102 RPS at 8 parallel clients (was 5,047;
+			4,334 -> 8,729 at 4 clients), at parity with
+			external across repeat runs (0.74-1.09x of
+			the external sum: 13,102 vs 12,060 and 12,084
+			vs 16,325; the convoy ran 0.36x); native
+			h1-tls parity,
+			websocket e2e, peer-policy runtime, cookie wire
+			and quic native owner suites all green. The
+			benchmark gate gains (shared|static) x
+			(managed|external) saturation cells: four
+			parallel client processes (the default;
+			--saturation-clients 1..8) race one plaintext h1
+			server per loop mode, each client a fully
+			validated single-client observation, the server
+			COUNTS covering every client, throughputs summed
+			per cell, and the managed sum held to at least
+			half the external sum (SATURATION_PARITY_FLOOR:
+			post-repair measured 0.74-1.09x, the pre-repair
+			convoy 0.36x) — the single-client tier is
+			python-bound and never saw the collapse; a
+			coherent convoy-shaped receipt (0.31x, every
+			other integrity layer passing) is rejected by
+			exactly that floor. CI round 1 caught what the
+			local socket-level gates missed: the rework had
+			dropped the old dispatch's pending-membership
+			guard, so an op retired (cancel/release)
+			between selection and dispatch was still
+			stepped — its retired buffer received the bytes
+			and the next op starved — and the epoll and
+			kqueue suites' selected-batch
+			cancel-and-release test caught it on every
+			failing lane (io_epoll_backend on native
+			no/yes, linux and freebsd; io_kqueue_backend on
+			macos/darwin).
+			dispatch_batch now skips ops whose terminal
+			result a retire path already delivered
+			(op_state::is_terminal() at the top of the
+			per-op loop); claim_terminal keeps the skip a
+			no-op on the detached production path, where
+			retires cannot reach the batch. Local: the
+			epoll suite 956/956 with the 5s hang gone, the
+			adjacent io_backend_contract/io_operation/
+			io_connection_owner/native_http1_parity suites
+			green, driver smoke 8/8 cells green. CI round 2
+			(native no/yes and linux cleared; macos/darwin/
+			freebsd still red) exposed the stronger contract
+			the kqueue suite pins and the epoll suite does
+			not, its inflight-cancel-release test: a
+			cancel/release must BLOCK while a stream
+			transfer is in flight, so its caller can assume the
+			op's buffer is out of use when the retire returns
+			ok. mu_ used to fence this by holding the syscall.
+			The unlocked transfer now names the connection in
+			inflight_ under mu_ before releasing the lock;
+			request_cancel/release_connection wait that
+			connection out on transfer_done_, close/shutdown
+			wait any transfer out and then set closed_ and
+			sweep in the SAME critical section (no gap for a
+			new transfer to start in), and the would-block
+			tail is restored to pending_ in the completion
+			section so a fence-released retire finds the ops —
+			between-op gaps stay winnable by retires, which
+			keeps the round-1 fix's selected-batch semantics.
+			Re-measured with the fence: managed 12,144 RPS at
+			8 parallel clients vs external 18,016 (external
+			itself swung 12k-18k across repeat runs; managed
+			holds 0.67-1.09x), the gate smoke at parity, all
+			cancel-heavy suites green (websocket e2e with
+			parked-receive cancellation, h1-tls parity, quic
+			native owner, peer policy, cookie wire).
 		Run the interop decode on a migration-capable tshark
 			and keep the keylog handshake-only: the round-27
 			replay proved Wireshark stores ONE application secret

@@ -141,7 +141,8 @@ def identity_artifacts(expected):
 def check_workload(workload, require_full_workload):
     require(set(workload) == set(bench.DEFAULTS), 'incomplete workload')
     require(all(type(value) is int and value > 0 for value in workload.values()), 'invalid workload')
-    limits = dict(warmup=65536, requests=65536, concurrency=8, payload=16384, workers=32, h3_concurrency=4, deadline=600)
+    limits = dict(warmup=65536, requests=65536, concurrency=8, payload=16384, workers=32, h3_concurrency=4, deadline=600,
+                  saturation_clients=8)
     require(all(value <= limits[key] for key, value in workload.items()), 'workload bounds')
     require(not require_full_workload or workload == bench.DEFAULTS, 'reduced evidence cannot satisfy full workload')
 

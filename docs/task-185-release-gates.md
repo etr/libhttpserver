@@ -50,7 +50,7 @@ validation, commits and finalization remain runner-owned.
 | http3-full | All nine native, transport/capture, independent-client, WebSocket and instrumented-fuzz subgates. |
 | fuzz-off / fuzz-on | 20,000 / 2,000 completed bounded runs. |
 | public-capabilities | All 32 installed-package capability cells. |
-| native-throughput-latency | All 20 optimized full-workload benchmark cells, including all four H3 linkage/loop combinations. |
+| native-throughput-latency | All 28 optimized full-workload benchmark cells, including all four H3 linkage/loop combinations. |
 
 Each benchmark cell completes 4,096 measured requests with the full configured
 warmup and protocol-specific epochs. Adapter units are intentionally separate;
