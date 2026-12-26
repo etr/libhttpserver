@@ -15,7 +15,7 @@ import native_benchmark as bench
 def observation():
     return dict(run_id='a' * 32, protocol='h1', units=dict(timestamp='ns', duration='s', latency='ms', throughput='requests/s'),
                 clock=dict(name='monotonic_ns', resolution_ns=1), requested=4, attempted=4, completed=4, errors=0,
-                warmup_requested=1, warmup_completed=1, epochs=[dict(start_ns=100, end_ns=1400)],
+                concurrency=8, warmup_requested=1, warmup_completed=1, epochs=[dict(start_ns=100, end_ns=1400)],
                 samples=[dict(id=i, epoch=0, start_ns=100 + i * 100, end_ns=1100 + i * 100,
                               status=200, valid=True, protocol='h1') for i in range(4)],
                 warmup=[dict(id=0, start_ns=1, end_ns=50)],
@@ -120,6 +120,79 @@ class MeasurementTest(unittest.TestCase):
                 self.assertIn('-O2', commands[0]); self.assertNotIn('-O0', commands[0])
 
 
+class SaturationLaneTest(unittest.TestCase):
+    def lane(self, root, run_id='a' * 32, count=4, measured=16, warmup=4):
+        observations, clients = [], []
+        for index in range(count):
+            path = Path(root) / ('samples-%d.json' % index); path.write_text(json.dumps(observation()))
+            observations.append(bench.parse_json(path.read_text())); clients.append(bench.artifact(path))
+        server = Path(root) / 'server.json'
+        server.write_text(json.dumps(dict(exit=0, stdout='1\nCOUNTS ' + json.dumps(dict(
+            run_id=run_id, warmup=warmup, measured=measured, errors=0)))))
+        cell = dict(linkage='shared', loop='managed', protocol='saturation', concurrency=8, clients=clients,
+                    server=bench.artifact(server), client_exit=0, fresh_execution=True,
+                    saturation=dict(clients=count,
+                                    summed_rps=sum(value['statistics']['throughput_rps'] for value in observations)))
+        return cell, dict(artifacts=clients + [cell['server']]), dict(bench.DEFAULTS, requests=4, warmup=1)
+
+    def test_saturation_cell_binds_every_client_observation_and_server_totals(self):
+        changes = ('count', 'concurrency', 'unbound', 'stale', 'sample concurrency', 'totals', 'warmup', 'summary')
+        for change in changes:
+            with tempfile.TemporaryDirectory() as case, self.subTest(change=change):
+                cell, receipt, workload = self.lane(case)
+                if change == 'count': cell['clients'] = cell['clients'][:3]
+                if change == 'concurrency': cell['concurrency'] = 7
+                if change == 'unbound': receipt['artifacts'] = receipt['artifacts'][:-1]
+                if change == 'stale':
+                    value = observation(); value['run_id'] = 'b' * 32
+                    Path(cell['clients'][0]['path']).write_text(json.dumps(value))
+                if change == 'sample concurrency':
+                    value = observation(); value['concurrency'] = 4
+                    Path(cell['clients'][1]['path']).write_text(json.dumps(value))
+                if change == 'totals' or change == 'warmup':
+                    record = Path(cell['server']['path'])
+                    record.write_text(json.dumps(dict(exit=0, stdout='1\nCOUNTS ' + json.dumps(dict(
+                        run_id='a' * 32, warmup=3 if change == 'warmup' else 4,
+                        measured=15 if change == 'totals' else 16, errors=0)))))
+                    cell['server'] = bench.artifact(record)
+                    receipt['artifacts'] = cell['clients'] + [cell['server']]
+                if change == 'summary': cell['saturation']['summed_rps'] *= 1.5
+                with self.assertRaises(ValueError):
+                    bench.validate_saturation_cell(cell, receipt, workload, 'a' * 32)
+
+    def test_saturation_cell_accepts_the_default_lane(self):
+        with tempfile.TemporaryDirectory() as case:
+            cell, receipt, workload = self.lane(case)
+            bench.validate_saturation_cell(cell, receipt, workload, 'a' * 32)
+            self.assertEqual(bench.DEFAULTS['saturation_clients'], cell['saturation']['clients'])
+
+    def test_saturation_parity_floor_splits_the_repaired_loop_from_the_convoy(self):
+        def lane(managed_ratio):
+            return [dict(linkage=linkage, loop=loop, protocol='saturation',
+                         saturation=dict(clients=4, summed_rps=12000.0 * (managed_ratio if loop == 'managed' else 1.0)))
+                    for linkage in ('shared', 'static') for loop in ('managed', 'external')]
+        for ratio in (1.08, 0.79, bench.SATURATION_PARITY_FLOOR):
+            with self.subTest(ratio=ratio):
+                bench.validate_saturation_parity(lane(ratio))
+        for failure in (lane(0.36), lane(1.08)[1:]):
+            with self.subTest(cells=failure), self.assertRaises(ValueError):
+                bench.validate_saturation_parity(failure)
+
+    def test_saturation_client_count_bounds(self):
+        for bad in (0, -1, 9, 2.5, '4'):
+            with self.subTest(bound=bad), self.assertRaises(ValueError):
+                bench.saturation_clients(dict(saturation_clients=bad))
+        for good in (1, 4, 8):
+            self.assertEqual(good, bench.saturation_clients(dict(saturation_clients=good)))
+
+    def test_saturation_lane_is_a_required_cell_per_mode(self):
+        cells = bench.required_cells('no')
+        self.assertEqual({(linkage, loop, 'saturation') for linkage in ('shared', 'static') for loop in ('managed', 'external')},
+                         {cell for cell in cells if cell[2] == 'saturation'})
+        for bad in (cells[:-1], cells + [cells[-1]]):
+            with self.assertRaises(ValueError): bench.validate_cells(bad, 'no')
+
+
 class ReceiptTest(unittest.TestCase):
     def receipt(self, root, tls='no'):
         root = Path(root).resolve()
@@ -153,11 +226,27 @@ class ReceiptTest(unittest.TestCase):
         (root / 'commands.json').write_text(json.dumps(commands))
         cells = []
         for index, (linkage, loop, protocol) in enumerate(bench.required_cells(tls)):
+            cell_root = root / ('cell-%d' % index); cell_root.mkdir()
+            server = cell_root / 'server.json'
+            if protocol == 'saturation':
+                # The ceiling lane: the default client count, each a complete h1
+                # observation, with the server having counted every client.
+                observed = [observation() for _ in range(bench.DEFAULTS['saturation_clients'])]
+                clients = []
+                for number, value in enumerate(observed):
+                    samples = cell_root / ('samples-%d.json' % number)
+                    samples.write_text(json.dumps(value))
+                    clients.append(bench.artifact(samples))
+                summed = sum(value['statistics']['throughput_rps'] for value in observed)
+                server.write_text(json.dumps(dict(exit=0, stdout='1\nCOUNTS ' + json.dumps(dict(
+                    run_id='a' * 32, warmup=len(observed), measured=4 * len(observed), errors=0)))))
+                cells.append(dict(linkage=linkage, loop=loop, protocol=protocol, concurrency=8, clients=clients,
+                    server=bench.artifact(server), client_exit=0, fresh_execution=True,
+                    saturation=dict(clients=len(observed), summed_rps=summed)))
+                continue
             observed = observation(); observed['protocol'] = protocol
             for row in observed['samples']: row['protocol'] = protocol
-            cell_root = root / ('cell-%d' % index); cell_root.mkdir()
             samples = cell_root / 'samples.json'; samples.write_text(json.dumps(observed))
-            server = cell_root / 'server.json'
             server.write_text(json.dumps(dict(exit=0, stdout='1\nCOUNTS ' + json.dumps(dict(
                 run_id='a' * 32, warmup=1, measured=4, errors=0)))))
             cells.append(dict(linkage=linkage, loop=loop, protocol=protocol, observation=bench.artifact(samples),
@@ -233,6 +322,24 @@ class ReceiptTest(unittest.TestCase):
                 if change == 'tools': bad['tools'] = {}
                 with self.subTest(change=change), self.assertRaises((ValueError, KeyError)):
                     bench.validate_receipt(bad, value['identity'])
+
+    def test_saturation_lane_receipts_hold_parity_and_bind_every_client(self):
+        with tempfile.TemporaryDirectory() as root:
+            value = self.receipt(root); expected = copy.deepcopy(value['identity'])
+            bench.validate_receipt(value, expected)
+            external = next(cell for cell in value['cells'] if cell['protocol'] == 'saturation' and cell['loop'] == 'external')
+            shared_client = copy.deepcopy(external['clients'][0])
+            for change in ('collapse', 'unbound', 'reused', 'exit', 'fresh'):
+                bad = copy.deepcopy(value)
+                lane = next(cell for cell in bad['cells'] if cell['protocol'] == 'saturation' and cell['loop'] == 'managed')
+                if change == 'collapse': lane['saturation']['summed_rps'] = .36 * external['saturation']['summed_rps']
+                if change == 'unbound': bad['artifacts'] = [record for record in bad['artifacts']
+                                                             if record != lane['clients'][0]]
+                if change == 'reused': lane['clients'][0] = shared_client
+                if change == 'exit': lane['client_exit'] = 1
+                if change == 'fresh': lane['fresh_execution'] = False
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    bench.validate_receipt(bad, expected)
 
     def test_runner_preflight_missing_client_and_normal_build_required(self):
         spec = importlib.util.spec_from_file_location('benchmark_runner', Path(__file__).with_name('run-v3-native-benchmarks.py'))

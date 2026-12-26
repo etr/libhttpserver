@@ -67,8 +67,9 @@ class AdapterContracts(unittest.TestCase):
         self.assertIn('public_rfc9220_writable_backpressure', inventory['h3']['configuration'])
         self.assertIn('backpressure_cancel', inventory['h1_websocket'])
         self.assertEqual(inventory['supported_configurations'], ['tls', 'h2', 'h3'])
-        self.assertEqual(len(adapter.required_inventory('native-throughput-latency', 'yes')), 16)
-        self.assertEqual(len(adapter.required_inventory('native-throughput-latency', 'no')), 4)
+        # 16 protocol cells plus the saturation lane's four parallel-client cells.
+        self.assertEqual(len(adapter.required_inventory('native-throughput-latency', 'yes')), 20)
+        self.assertEqual(len(adapter.required_inventory('native-throughput-latency', 'no')), 8)
 
     def test_failed_stale_and_pruned_receipts_cannot_pass(self):
         for bad in ({}, {'schema_version': 1, 'status': 'failed'}, {'schema_version': 1, 'status': 'passed', 'run_id': 'old'}):

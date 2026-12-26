@@ -1,4 +1,47 @@
 Version 3.0.0 - 2026-10-10
+		Repair the managed loop's saturation lock convoy and
+			gate the ceiling with a parallel-client lane:
+			callgrind showed the managed mode executing 11%
+			fewer instructions than external for identical
+			work while running 2.3-2.6x slower under
+			parallel-client load — the deficit was
+			synchronization, not compute; the managed dispatch
+			ran every stream read/write syscall under mu_,
+			the same mutex every worker submit() contends on,
+			while the poll backend detaches its batch
+			(take_direction_locked) and steps unlocked.
+			dispatch_ready now detaches the event batch from
+			pending_ under the same invariant (while ops are
+			out of pending_, submit/cancel/release cannot see
+			them), stream transfers run their kernel call
+			outside mu_ with the registration lease keeping
+			the fd alive and claim_terminal keeping
+			completions single-shot, and would-block tails
+			rearm through rearm_after_would_block mirroring
+			the poll backend. Measured: managed saturation
+			13,102 RPS at 8 parallel clients (was 5,047;
+			4,334 -> 8,729 at 4 clients), at parity with
+			external across repeat runs (0.74-1.09x of
+			the external sum: 13,102 vs 12,060 and 12,084
+			vs 16,325; the convoy ran 0.36x); native
+			h1-tls parity,
+			websocket e2e, peer-policy runtime, cookie wire
+			and quic native owner suites all green. The
+			benchmark gate gains (shared|static) x
+			(managed|external) saturation cells: four
+			parallel client processes (the default;
+			--saturation-clients 1..8) race one plaintext h1
+			server per loop mode, each client a fully
+			validated single-client observation, the server
+			COUNTS covering every client, throughputs summed
+			per cell, and the managed sum held to at least
+			half the external sum (SATURATION_PARITY_FLOOR:
+			post-repair measured 0.74-1.09x, the pre-repair
+			convoy 0.36x) — the single-client tier is
+			python-bound and never saw the collapse; a
+			coherent convoy-shaped receipt (0.31x, every
+			other integrity layer passing) is rejected by
+			exactly that floor.
 		Run the interop decode on a migration-capable tshark
 			and keep the keylog handshake-only: the round-27
 			replay proved Wireshark stores ONE application secret

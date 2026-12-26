@@ -6,7 +6,14 @@ import math
 from pathlib import Path
 
 UNITS = dict(timestamp='ns', duration='s', latency='ms', throughput='requests/s')
-DEFAULTS = dict(warmup=256, requests=4096, concurrency=8, payload=1024, workers=4, h3_concurrency=4, deadline=300)
+DEFAULTS = dict(warmup=256, requests=4096, concurrency=8, payload=1024, workers=4, h3_concurrency=4, deadline=300,
+                saturation_clients=4)
+# The saturation lane's cross-mode floor: the managed loop must keep at least
+# half the external loop's summed parallel-client throughput. The stage-1
+# dispatch repair measured managed at 0.74-1.09x of external across repeat
+# runs; the pre-repair lock convoy ran at 0.36x — the floor splits them with
+# margin while staying loose enough not to flake on machine noise.
+SATURATION_PARITY_FLOOR = 0.5
 
 
 def require(value, message):
@@ -33,8 +40,14 @@ def parse_json(text):
 def required_cells(tls):
     require(tls in ('yes', 'no'), 'unknown TLS mode')
     protocols = ('h1', 'h1-tls', 'h2', 'h3') if tls == 'yes' else ('h1',)
-    return [(linkage, loop, protocol) for linkage in ('shared', 'static')
-            for loop in ('managed', 'external') for protocol in protocols]
+    cells = [(linkage, loop, protocol) for linkage in ('shared', 'static')
+             for loop in ('managed', 'external') for protocol in protocols]
+    # Saturation cells drive one h1 server per loop mode with parallel client
+    # processes: the single-client tier is python-bound and cannot see the
+    # server ceiling, and the managed dispatch's lock convoy lived exactly
+    # there (invisible to every pass/fail threshold of the other cells).
+    return cells + [(linkage, loop, 'saturation') for linkage in ('shared', 'static')
+                    for loop in ('managed', 'external')]
 
 
 def effective_concurrency(protocol, workload):
@@ -137,6 +150,62 @@ def validate_server(server, observation):
                            measured=observation['completed'], errors=0), 'server/client counts differ')
 
 
+def saturation_clients(workload):
+    count = workload['saturation_clients']
+    require(positive_integer(count) and count <= 8, 'saturation client bound')
+    return count
+
+
+def validate_workload(observation, workload, protocol):
+    require(observation['requested'] == workload['requests'], 'incomplete workload')
+    concurrency = effective_concurrency(protocol, workload)
+    require(observation['concurrency'] == concurrency, 'wrong effective concurrency')
+    expected_epochs, expected_warmup = epoch_workload(protocol, workload['requests'], concurrency, workload['warmup'])
+    require(observation['warmup_requested'] == expected_warmup, 'wrong warmup workload')
+    require(len(observation['epochs']) == expected_epochs, 'wrong epoch count')
+    return concurrency
+
+
+def validate_saturation_counts(server, observations):
+    # One server observed every parallel client process: the COUNTS totals
+    # must cover all of them while each per-client observation validates
+    # independently at the single-client workload.
+    require(server.get('exit') == 0 and 'error' not in server, 'server exit/cleanup failure')
+    lines = [line[7:] for line in server['stdout'].splitlines() if line.startswith('COUNTS ')]
+    require(len(lines) == 1, 'missing or duplicate server observation')
+    counts = parse_json(lines[0])
+    require(counts['run_id'] == observations[0]['run_id'] and counts['errors'] == 0, 'stale or failed saturation run')
+    require(counts['warmup'] == len(observations) * observations[0]['warmup_completed'] and
+            counts['measured'] == len(observations) * observations[0]['completed'], 'saturation server/client totals differ')
+
+
+def validate_saturation_cell(cell, receipt, workload, run_id):
+    require(cell['server'] in receipt['artifacts'], 'unbound saturation server artifact')
+    require(cell['concurrency'] == effective_concurrency('h1', workload), 'wrong saturation client concurrency')
+    observations = []
+    for record in cell['clients']:
+        require(record in receipt['artifacts'], 'unbound saturation client artifact')
+        observation = parse_json(Path(record['path']).read_text())
+        validate_workload(observation, workload, 'h1')
+        validate_observation(observation, run_id, 'h1')
+        observations.append(observation)
+    require(len(observations) == saturation_clients(workload), 'wrong saturation client count')
+    validate_saturation_counts(parse_json(Path(cell['server']['path']).read_text()), observations)
+    summed = sum(observation['statistics']['throughput_rps'] for observation in observations)
+    require(cell['saturation']['clients'] == len(observations) and
+            math.isclose(cell['saturation']['summed_rps'], summed, rel_tol=1e-12), 'saturation summary disagreement')
+
+
+def validate_saturation_parity(cells):
+    # Cross-mode ceiling guard per linkage; see SATURATION_PARITY_FLOOR.
+    for linkage in ('shared', 'static'):
+        modes = {cell['loop']: cell['saturation']['summed_rps'] for cell in cells
+                 if cell['linkage'] == linkage and cell['protocol'] == 'saturation'}
+        require(set(modes) == {'managed', 'external'}, 'missing saturation cells for ' + linkage)
+        require(modes['managed'] >= SATURATION_PARITY_FLOOR * modes['external'],
+                'managed saturation collapse vs external: ' + linkage)
+
+
 def validate_provenance(receipt, expected_identity):
     records = {record['path']: record for record in receipt['artifacts']}
     require(len(records) == len(receipt['artifacts']), 'duplicate artifact paths')
@@ -203,24 +272,28 @@ def validate_receipt(receipt, expected_identity, expected_run_id=None):
     require(receipt['tls'] == expected_identity['tls'], 'contradictory TLS mode')
     validate_cells([tuple(cell[k] for k in ('linkage', 'loop', 'protocol')) for cell in receipt['cells']], expected_identity['tls'])
     require(receipt['artifacts'], 'missing immutable artifacts')
-    sample_paths = [cell['observation']['path'] for cell in receipt['cells']]
+    sample_paths = [cell['observation']['path'] for cell in receipt['cells'] if 'observation' in cell]
+    sample_paths += [record['path'] for cell in receipt['cells'] for record in cell.get('clients', ())]
     require(len(sample_paths) == len(set(sample_paths)), 'reused samples across cells')
     for record in receipt['artifacts']: verify_artifact(record)
     validate_provenance(receipt, expected_identity)
+    workload = expected_identity.get('workload')
     for cell in receipt['cells']:
         require(cell['client_exit'] == 0 and cell['fresh_execution'] is True, 'missing live client execution')
+        if cell['protocol'] == 'saturation':
+            for record in cell['clients']:
+                require(record in receipt['artifacts'], 'unbound observation artifact')
+            if workload is not None:
+                validate_saturation_cell(cell, receipt, workload, receipt['run_id'])
+            continue
         for key in ('observation', 'server'):
             require(cell[key] in receipt['artifacts'], 'unbound observation artifact')
         observation = parse_json(Path(cell['observation']['path']).read_text())
-        workload = expected_identity.get('workload')
         if workload is not None:
-            require(observation['requested'] == workload['requests'], 'incomplete workload')
-            concurrency = effective_concurrency(cell['protocol'], workload)
-            require(cell['concurrency'] == concurrency and observation['concurrency'] == concurrency, 'wrong effective concurrency')
-            expected_epochs, expected_warmup = epoch_workload(cell['protocol'], workload['requests'], concurrency, workload['warmup'])
-            require(observation['warmup_requested'] == expected_warmup, 'wrong warmup workload')
-            require(len(observation['epochs']) == expected_epochs, 'wrong epoch count')
+            concurrency = validate_workload(observation, workload, cell['protocol'])
+            require(cell['concurrency'] == concurrency, 'wrong effective concurrency')
         expected = validate_observation(observation, receipt['run_id'], cell['protocol'])
         validate_statistics(cell['statistics'], expected)
         validate_server(parse_json(Path(cell['server']['path']).read_text()), observation)
+    validate_saturation_parity(receipt['cells'])
     return receipt

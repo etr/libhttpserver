@@ -2,9 +2,10 @@
 
 `make bench` is opt-in. It compiles an optimized C++20 server outside the source
 and build trees using the selected installed public headers and library. Independent
-Python clients run in separate processes. TLS-on requires all sixteen cells:
-shared/static × managed/external × H1 plaintext, H1 TLS, H2 TLS and H3 QUIC.
-TLS-off runs four plaintext cells and checks typed `not_supported` with no bound
+Python clients run in separate processes. TLS-on requires all twenty cells:
+shared/static × managed/external × H1 plaintext, H1 TLS, H2 TLS and H3 QUIC,
+plus shared/static × managed/external saturation cells. TLS-off runs those same
+eight plaintext/saturation cells and checks typed `not_supported` with no bound
 port for encrypted protocols. Unavailable protocols never count as measurements.
 
 The measurement clients require Python 3 with hyper-h2 **4.4.1** and aioquic
@@ -54,11 +55,19 @@ data pool is capped at 393216 bytes; each active request reserves body and
 response buffers plus metadata. Concurrency 8 can produce H3_EXCESSIVE_LOAD
 refusals; concurrency 4 stays within the default admission capacity. This
 benchmark changes no production resource policy. Each epoch uses a new retained QUIC connection.
+The saturation cells add a ceiling lane: four parallel client processes (the
+default; `--saturation-clients` permits 1..8) race one plaintext H1 server per
+loop mode, each running the exact single-client workload. Their throughputs are
+summed, the server counts must cover every client, and the managed sum must keep
+at least half the external sum: the single-client tier is Python-client-bound
+and cannot see the server ceiling, and a managed dispatch lock convoy once
+collapsed that ratio to 0.36x while every other cell stayed green.
 The full cell deadline is 300 seconds, including setup and shutdown of client
 connections. Server startup and orderly shutdown each have an additional
 15-second bound. `--deadline` permits 1..600 seconds; other bounded overrides are
 `--warmup`/`--requests` (1..65536), `--concurrency` (1..8), `--h3-concurrency` (1..4, capped by
-`--concurrency`), `--payload` (1..16384) and `--workers` (1..32). H2/H3 epoch warmup follows concurrency, independent of the
+`--concurrency`), `--payload` (1..16384), `--workers` (1..32) and `--saturation-clients` (1..8).
+H2/H3 epoch warmup follows concurrency, independent of the
 H1 warmup option. Overrides appear in the receipt; any deviation from defaults
 is labelled a reduced/custom workload rather than full acceptance evidence.
 
@@ -122,6 +131,7 @@ source, build/install/provider/tool identities and a caller-selected run ID.
 Independent validation rehashes its complete retained artifacts and invokes
 the existing measurement/provenance validators. `--require-full-workload`
 rejects reduced measurements. The [TASK-199 integration report](../test/installed/task199-capabilities.md)
-uses 16 measured requests per cell across the complete four TLS-off and sixteen
-TLS-on cells; it is reduced integration evidence. Full workload defaults and
+uses 16 measured requests per cell across the four TLS-off and sixteen TLS-on
+cells of its time (the saturation lane postdates it); it is reduced integration
+evidence. Full workload defaults and
 TASK-185 release performance gates remain unchanged.

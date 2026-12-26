@@ -11,6 +11,7 @@ import re
 import secrets
 import shlex
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -118,24 +119,72 @@ def run(args):
                 if cell[0] != linkage: continue
                 _, loop, protocol = cell
                 out = args.output / ('-'.join(cell)); out.mkdir()
-                observation_path, server_path = out / 'samples.json', out / 'server.json'
+                server_path = out / 'server.json'
                 wall_start = time.monotonic_ns()
-                with Consumer([str(executable), str(fixtures), loop, protocol, receipt['run_id'], str(args.workers), str(args.payload)],
+                with Consumer([str(executable), str(fixtures), loop, 'h1' if protocol == 'saturation' else protocol,
+                                receipt['run_id'], str(args.workers), str(args.payload)],
                               directory, env, server_path, timeout=15) as server:
                     port = server.port()
                     server_pid = server.process.pid
-                    command([args.client_python, directory / 'client.py', '--port', port, '--fixtures', fixtures,
-                        '--protocol', protocol, '--run-id', receipt['run_id'], '--warmup', args.warmup, '--requests', args.requests,
-                        '--concurrency', bench.effective_concurrency(protocol, receipt['identity']['workload']), '--payload', args.payload, '--deadline', args.deadline,
-                        '--output', observation_path], directory, env, timeout=args.deadline)
+                    if protocol == 'saturation':
+                        # The ceiling lane: parallel client processes race one h1
+                        # server, each running the exact single-client workload.
+                        # Their throughputs sum into the cell record, and the
+                        # receipt validator holds the managed sum to the
+                        # external sum's parity floor (the pre-repair lock
+                        # convoy collapsed to 0.36x and no other cell saw it).
+                        deadline = time.monotonic() + args.deadline
+                        clients = []
+                        for index in range(args.saturation_clients):
+                            observation_path = out / ('samples-%d.json' % index)
+                            log_path = out / ('client-%d.log' % index)
+                            with log_path.open('wb') as log:
+                                clients.append((subprocess.Popen([str(args.client_python), str(directory / 'client.py'),
+                                    '--port', str(port), '--fixtures', str(fixtures), '--protocol', 'h1',
+                                    '--run-id', receipt['run_id'], '--warmup', str(args.warmup), '--requests', str(args.requests),
+                                    '--concurrency', str(args.concurrency), '--payload', str(args.payload),
+                                    '--deadline', str(args.deadline), '--output', str(observation_path)],
+                                    cwd=directory, env=env, stdout=log, stderr=subprocess.STDOUT), observation_path, log_path))
+                        try:
+                            for child, _, log_path in clients:
+                                remaining = deadline - time.monotonic()
+                                bench.require(remaining > 0, 'saturation client deadline exceeded: ' + log_path.name)
+                                if child.wait(timeout=remaining) != 0:
+                                    raise RuntimeError('saturation client failed: ' + log_path.name + '\n' +
+                                                       log_path.read_text(errors='replace')[-3000:])
+                        finally:
+                            for child, _, _ in clients:
+                                if child.poll() is None:
+                                    child.kill()
+                                    child.wait(timeout=5)
+                    else:
+                        command([args.client_python, directory / 'client.py', '--port', port, '--fixtures', fixtures,
+                            '--protocol', protocol, '--run-id', receipt['run_id'], '--warmup', args.warmup, '--requests', args.requests,
+                            '--concurrency', bench.effective_concurrency(protocol, receipt['identity']['workload']), '--payload', args.payload, '--deadline', args.deadline,
+                            '--output', out / 'samples.json'], directory, env, timeout=args.deadline)
                     server.stop()
-                observed = bench.parse_json(observation_path.read_text())
-                bench.validate_observation(observed, receipt['run_id'], protocol)
-                bench.validate_server(bench.parse_json(server_path.read_text()), observed)
-                receipt['cells'].append(dict(linkage=linkage, loop=loop, protocol=protocol, client_exit=0, fresh_execution=True,
-                    concurrency=bench.effective_concurrency(protocol, receipt['identity']['workload']), observation=bench.artifact(observation_path), server=bench.artifact(server_path),
-                    server_pid=server_pid, process_wall_s=(time.monotonic_ns() - wall_start) / 1e9, statistics=observed['statistics']))
-                print('PASS benchmark', linkage, loop, protocol, observed['statistics'], flush=True)
+                if protocol == 'saturation':
+                    observations = [bench.parse_json(Path(observation_path).read_text()) for _, observation_path, _ in clients]
+                    for observed in observations:
+                        bench.validate_observation(observed, receipt['run_id'], 'h1')
+                    bench.validate_saturation_counts(bench.parse_json(server_path.read_text()), observations)
+                    summed = sum(observed['statistics']['throughput_rps'] for observed in observations)
+                    receipt['cells'].append(dict(linkage=linkage, loop=loop, protocol='saturation', client_exit=0,
+                        fresh_execution=True, concurrency=args.concurrency,
+                        clients=[bench.artifact(observation_path) for _, observation_path, _ in clients],
+                        server=bench.artifact(server_path), server_pid=server_pid,
+                        process_wall_s=(time.monotonic_ns() - wall_start) / 1e9,
+                        saturation=dict(clients=len(observations), summed_rps=summed)))
+                    print('PASS benchmark', linkage, loop, protocol,
+                          dict(clients=len(observations), summed_rps=round(summed, 1)), flush=True)
+                else:
+                    observed = bench.parse_json((out / 'samples.json').read_text())
+                    bench.validate_observation(observed, receipt['run_id'], protocol)
+                    bench.validate_server(bench.parse_json(server_path.read_text()), observed)
+                    receipt['cells'].append(dict(linkage=linkage, loop=loop, protocol=protocol, client_exit=0, fresh_execution=True,
+                        concurrency=bench.effective_concurrency(protocol, receipt['identity']['workload']), observation=bench.artifact(out / 'samples.json'), server=bench.artifact(server_path),
+                        server_pid=server_pid, process_wall_s=(time.monotonic_ns() - wall_start) / 1e9, statistics=observed['statistics']))
+                    print('PASS benchmark', linkage, loop, protocol, observed['statistics'], flush=True)
         bench.require(receipt['identity'] == identity(args), 'inputs changed during measurement')
         for record in receipt['client_inputs']: bench.verify_artifact(record)
         for linkage, consumer in receipt['consumers'].items():
@@ -168,7 +217,8 @@ def main():
     args = parser.parse_args()
     for name in ('source', 'build', 'prefix', 'provider_prefix', 'output'): setattr(args, name, getattr(args, name).resolve())
     bench.require(0 < args.requests <= 65536 and 0 < args.warmup <= 65536 and 0 < args.concurrency <= 8 and
-                  0 < args.h3_concurrency <= 4 and 0 < args.workers <= 32 and 0 < args.payload <= 16384 and 0 < args.deadline <= 600, 'workload bounds')
+                  0 < args.h3_concurrency <= 4 and 0 < args.workers <= 32 and 0 < args.payload <= 16384 and 0 < args.deadline <= 600 and
+                  0 < args.saturation_clients <= 8, 'workload bounds')
     if args.validate: validate(args.validate, identity(args), args.expected_run_id)
     else: run(args)
 

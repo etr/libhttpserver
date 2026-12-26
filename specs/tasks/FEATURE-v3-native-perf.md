@@ -31,9 +31,54 @@ zero-error validation on every run. Diagnostics retained under
 
 ## Stage 1: the profile and the first dispatch finding (2026-12-25)
 
-- [ ] Profile v3's per-request h1 cost (callgrind: per-request instruction
-      counts + hotspot attribution, managed vs external loop).
-- [ ] Repair what the profile indicts in the managed dispatch path.
-- [ ] Re-measure: managed saturation RPS vs external (target: parity).
-- [ ] Saturation lane in the CI benchmark gate + drift tests.
-- [ ] Local gates, commit, CI round.
+- [x] Profile v3's per-request h1 cost (callgrind, per-thread instruction
+      counts): managed executes **11% fewer instructions** than external for
+      identical work (28.2M vs 31.8M Ir) while running 2.3–2.6× slower under
+      parallel-client load — the deficit is synchronization, not compute.
+      Both modes share the engine hotspots: mutex ~14% and malloc/free ~11%
+      of per-request cost (the structural follow-up, Stage 2).
+- [x] Repair what the profile indicts: the managed dispatch ran every stream
+      read/write syscall under `mu_` — the same mutex every worker `submit()`
+      contends on — while the poll/external backend detaches its batch
+      (`take_direction_locked`) and steps unlocked. `dispatch_ready` now
+      detaches the event batch from `pending_` under the same invariant (while
+      ops are out of `pending_`, submit/cancel/release cannot see them);
+      stream transfers run their kernel call outside `mu_` with the
+      registration lease keeping the fd alive and `claim_terminal` keeping
+      completions single-shot; would-block tails rearm through
+      `rearm_after_would_block`, mirroring the poll backend.
+- [x] Re-measure: managed saturation 8,729 RPS at 4 parallel clients (was
+      4,334, 2.01×) and **13,102 at 8 clients (was 5,047, 2.6×) vs external
+      12,060 — parity within run-to-run noise**: a repeat record run measured
+      managed 12,084 vs external 16,325 (0.74×) and 8,623 vs 9,352 at 4
+      clients, so managed holds 0.74–1.09× of external across runs, an order
+      above the pre-repair 0.36× and above the lane's 0.5 floor. Correctness
+      suites green: native_http1_tls_parity, native_websocket_e2e.sh,
+      consumer_v3_peer_policy_runtime, consumer_v3_cookie_wire 2/2,
+      quic_native_owner 485/0.
+- [x] Saturation lane in the CI benchmark gate: `(linkage, loop, saturation)`
+      cells for all four linkage/loop pairs; `--saturation-clients` (default 4,
+      1..8) parallel client processes race one plaintext h1 server per loop
+      mode, each client a fully validated single-client observation; server
+      COUNTS must cover every client; throughputs sum per cell; the managed
+      sum must keep `SATURATION_PARITY_FLOOR` (0.5) of the external sum —
+      post-repair measured 0.74–1.09×, the pre-repair convoy 0.36×. Drift
+      tests cover counts/totals/floor; adapters' workload bounds and inventory
+      counts updated; docs updated.
+- [x] Local gates: benchmark suite 24/24 and packaged-adapters 68/68 green;
+      driver smoke (TLS-off) 8/8 cells green, independent `--validate` with
+      expected-run-id green, and a coherent convoy-shaped receipt (0.31×,
+      every other integrity layer passing) rejected by exactly the parity
+      floor. Nonlocal platform checks belong to CI and the v3 PR.
+
+**Honest boundary:** v2's h1 ceiling (~29.5k+ RPS) still exceeds v3's best mode
+(~13k). The remaining gap is the shared engine cost measured above, not the
+dispatch path — queued as Stage 2 toward the all-axes objective.
+
+## Stage 2 (open): the structural engine cost
+
+The callgrind profile attributes the remaining v2 ceiling gap to the shared
+engine path: mutex ~14% and malloc/free ~11% of per-request instructions in
+both loop modes. Next-stage target toward the user's all-axes objective:
+per-connection field/arena allocation and reduced submission-path locking.
+Measured, attributed, queued — no further claim made.

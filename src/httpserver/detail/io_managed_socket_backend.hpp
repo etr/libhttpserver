@@ -81,6 +81,7 @@ class io_managed_socket_backend : public io_socket_backend {
     static bool wants_event(const op_state& op, std::uint32_t events);
     std::vector<std::shared_ptr<op_state>> collect_event_locked(std::uint64_t id, std::uint32_t events) const;
     void dispatch_batch(std::uint64_t token, const std::vector<std::shared_ptr<op_state>>& batch);
+    void rearm_after_would_block(std::uint64_t token, const std::vector<std::shared_ptr<op_state>>& batch, std::size_t from);
     bool accept_locked(const std::shared_ptr<op_state>& op,
                        const std::shared_ptr<registration>& lease, completions& done);
     std::pair<std::size_t, bool> transfer_stream(pollsys::native_socket_t socket, const op_state& op);

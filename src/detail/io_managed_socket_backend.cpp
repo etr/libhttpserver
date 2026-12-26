@@ -368,26 +368,69 @@ std::vector<std::shared_ptr<op_state>> io_managed_socket_backend::collect_event_
     return batch;
 }
 
+void io_managed_socket_backend::rearm_after_would_block(std::uint64_t token,
+    const std::vector<std::shared_ptr<op_state>>& batch, std::size_t from) {
+    completions done;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        for (std::size_t i = from; i < batch.size(); ++i) {
+            if (closed_ || !tokens_.contains(token)) {
+                finish_locked(batch[i], closed_result(), done);
+                continue;
+            }
+            pending_.emplace(batch[i].get(), batch[i]);
+        }
+    }
+    deliver(done);
+}
+
 void io_managed_socket_backend::dispatch_batch(std::uint64_t token,
     const std::vector<std::shared_ptr<op_state>>& batch) {
+    if (batch.empty()) return;
     std::shared_ptr<registration> lease;
     {
         std::lock_guard<std::mutex> lock(mu_);
         const auto found = tokens_.find(token);
-        if (closed_ || found == tokens_.end()) return;
-        lease = connections_.at(found->second);
+        if (!closed_ && found != tokens_.end()) lease = connections_.at(found->second);
     }
-    bool read_blocked = false;
-    bool write_blocked = false;
-    for (const auto& op : batch) {
+    for (std::size_t i = 0; i < batch.size(); ++i) {
+        const auto& op = batch[i];
         completions done;
-        {
+        if (!lease) {
+            std::lock_guard<std::mutex> lock(mu_);
+            finish_locked(op, closed_result(), done);
+            deliver(done);
+            continue;
+        }
+        if (op->kind() != io_op_kind::read && op->kind() != io_op_kind::write) {
             std::lock_guard<std::mutex> lock(mu_);
             // Cancel/release can win between operations, including selected ones.
-            if (closed_ || !tokens_.contains(token)) break;
-            if (!pending_.contains(op.get())) continue;
-            bool& blocked = (op->kind() == io_op_kind::write || op->kind() == io_op_kind::udp_send) ? write_blocked : read_blocked;
-            if (!blocked) blocked = !step_locked(op, lease, done);
+            if (closed_ || !tokens_.contains(token)) finish_locked(op, closed_result(), done);
+            else step_locked(op, lease, done);
+            deliver(done);
+            continue;
+        }
+        // Stream transfers run their kernel call outside mu_: workers submit
+        // every op under the same mutex, so a read/write syscall under the
+        // lock serializes the whole submission path behind one connection's
+        // transfer (the managed mode's saturation ceiling). The batch is
+        // detached from pending_ in dispatch_ready, so submit/cancel/release
+        // cannot see these ops mid-transfer; the lease keeps the fd alive;
+        // claim_terminal keeps the completion single-shot.
+        const auto result = transfer_stream(lease->socket, *op);
+        const bool empty = op->kind() == io_op_kind::read
+            ? std::get<read_payload>(op->payload()).buffer.empty()
+            : std::get<write_payload>(op->payload()).bytes.empty();
+        if (result.first == 0 && !result.second && !empty) {
+            // Would-block: restore the tail of the batch (this op included) to
+            // pending_ so the next readiness re-collects it; a close that raced
+            // into the transfer window resolves the tail instead.
+            rearm_after_would_block(token, batch, i);
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            complete_stream_locked(op, lease, result, done);
         }
         deliver(done);
     }
@@ -431,6 +474,11 @@ void io_managed_socket_backend::dispatch_ready(std::uint64_t token, std::uint32_
         if (closed_ || found == tokens_.end()) return;
         connections_.at(found->second)->armed &= ~disabled;
         batch = collect_event_locked(found->second, directions);
+        // Detach the batch the way the poll backend takes its directions:
+        // while these ops are out of pending_, submit/cancel/release cannot
+        // see them, so their socket syscalls can run without mu_ in
+        // dispatch_batch.
+        for (const auto& op : batch) pending_.erase(op.get());
     }
     dispatch_batch(token, batch);
 }

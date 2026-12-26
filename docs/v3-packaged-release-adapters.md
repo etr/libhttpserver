@@ -56,7 +56,9 @@ invalid configuration and mixed rollback remain separate negative cases.
 Select `--family native-throughput-latency` for benchmarking. Defaults remain
 4096 measured requests, 256 warmup requests (protocol epochs may increase
 warmup), 1024-byte payloads, four workers, H1/H2 concurrency eight, H3 concurrency
-four, and a 300-second client deadline. `--requests 16 --warmup 4` is reduced
+four, a 300-second client deadline, and four saturation clients: the lane's
+parallel-client cells sum their plaintext H1 throughputs per loop mode and hold
+the managed sum to at least half the external sum. `--requests 16 --warmup 4` is reduced
 integration evidence. It cannot satisfy `--require-full-workload`.
 
 To validate in a new process, use the same selected inputs, workload and run ID
