@@ -103,6 +103,12 @@ zero-error validation on every run. Diagnostics retained under
       cancellation, h1-tls parity, quic native owner, peer policy, cookie
       wire, epoll suite 34/34).
 
+- [x] CI round 3 (PR #384, pushed as 50edbd94): the full roll green on every
+      repo gate — native no/yes, package validation linux/macos/darwin/
+      freebsd, windows, mingw64, all twelve fuzz targets, CodeQL and the
+      ChangeLog check (Codacy advisory `action_required`, the same state
+      PR #383 merged with). Merged into `v3` at 67f68653 on 2026-12-26.
+
 **Honest boundary:** v2's h1 ceiling (~29.5k+ RPS) still exceeds v3's best mode
 (~13k). The remaining gap is the shared engine cost measured above, not the
 dispatch path — queued as Stage 2 toward the all-axes objective.
