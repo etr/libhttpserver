@@ -101,8 +101,7 @@ void http_endpoint::process_url_part(const vector<string>& parts,
 void http_endpoint::compile_regex_url() {
     url_normalized += "$";
     try {
-        re_url_normalized = std::regex(url_normalized,
-            std::regex::extended | std::regex::icase | std::regex::nosubs);
+        re_url_normalized = std::regex(url_normalized, route_regex_flags);
     } catch (std::regex_error& e) {
         throw std::invalid_argument("Not a valid regex in URL: " + url_normalized);
     }

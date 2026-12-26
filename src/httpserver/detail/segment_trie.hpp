@@ -46,6 +46,7 @@
 #include <utility>
 #include <vector>
 
+#include "httpserver/detail/http_endpoint.hpp"  // route_regex_flags
 #include "httpserver/http_utils.hpp"
 
 namespace httpserver {
@@ -371,9 +372,7 @@ class segment_trie {
                 if (!constraint_src.empty()) {
                     try {
                         node->wildcard_child_->wildcard_constraint_.emplace(
-                            constraint_src,
-                            std::regex::extended | std::regex::icase
-                                | std::regex::nosubs);
+                            constraint_src, route_regex_flags);
                     } catch (const std::regex_error&) {
                         throw std::invalid_argument(
                             "Not a valid regex in URL: " + constraint_src);

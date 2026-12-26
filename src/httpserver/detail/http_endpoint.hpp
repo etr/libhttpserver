@@ -41,6 +41,23 @@ namespace httpserver {
 
 namespace detail {
 
+// Flags for every regex that is matched against a request path.
+//
+// The path is client input and can be tens of thousands of characters long.
+// libstdc++'s default matcher recurses once per character, so a path like
+// that overflows the thread stack even with a simple pattern such as
+// [0-9]+ — one ~30 KB path on a patterned route killed the worker with a
+// SIGSEGV before routing or auth ran (GHSA-c8wv-gqw9-gxqf). __polynomial
+// selects libstdc++'s other matcher, which works in a loop. The only thing
+// that matcher cannot do is back-references, and the extended grammar has
+// none. With other C++ libraries nothing changes: their matchers do not
+// recurse per character on the call stack.
+#ifdef __GLIBCXX__
+inline constexpr auto route_regex_flags = std::regex::extended | std::regex::icase | std::regex::nosubs | std::regex_constants::__polynomial;
+#else
+inline constexpr auto route_regex_flags = std::regex::extended | std::regex::icase | std::regex::nosubs;
+#endif
+
 /**
  * Class representing an Http Endpoint. It is an abstraction used by the APIs.
 **/

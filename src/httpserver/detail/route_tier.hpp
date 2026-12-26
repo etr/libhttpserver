@@ -92,9 +92,7 @@ inline route_tier_result classify_route_tier(const detail::http_endpoint& idx) {
         // callers get a catchable typed exception at registration time.
         std::regex re;
         try {
-            re = std::regex(idx.get_url_normalized(),
-                            std::regex::extended | std::regex::icase
-                            | std::regex::nosubs);
+            re = std::regex(idx.get_url_normalized(), route_regex_flags);
         } catch (const std::regex_error& e) {
             throw std::invalid_argument(
                 std::string("invalid regex route pattern '")

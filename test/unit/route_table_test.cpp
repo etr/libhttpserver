@@ -414,6 +414,40 @@ LT_BEGIN_AUTO_TEST(route_table_suite,
     LT_CHECK_EQ(result.captured_params[0].second, std::string("42"));
 LT_END_AUTO_TEST(route_table_register_parameterized_then_lookup_v2_captures)
 
+// The request path is client input and its length must not decide how much
+// stack a match needs (GHSA-c8wv-gqw9-gxqf). With libstdc++'s default
+// matcher these two overflow the thread stack: it recurses once per path
+// character, so ~30 KB killed an 8 MB stack and ~500 bytes a 128 KB one.
+LT_BEGIN_AUTO_TEST(route_table_suite,
+                   route_table_constrained_segment_takes_very_long_path)
+    htd::route_table rt;
+    htd::http_endpoint idx("/users/{id|[0-9]+}", /*family=*/false,
+                           /*registration=*/true, /*use_regex=*/true);
+    rt.register_v2_route(idx, std::make_shared<noop_route_resource>(),
+                         /*family=*/false);
+
+    const std::string path = "/users/" + std::string(1000000, '7');
+    auto result = rt.lookup_v2(ht::http_method::get, path);
+    LT_CHECK(result.found);
+    LT_CHECK(result.tier == htd::route_table::tier_hit::radix);
+    LT_CHECK(!rt.lookup_v2(ht::http_method::get, path + "x").found);
+LT_END_AUTO_TEST(route_table_constrained_segment_takes_very_long_path)
+
+LT_BEGIN_AUTO_TEST(route_table_suite,
+                   route_table_regex_route_takes_very_long_path)
+    htd::route_table rt;
+    htd::http_endpoint idx("/files_[0-9]+", /*family=*/false,
+                           /*registration=*/true, /*use_regex=*/true);
+    rt.register_v2_route(idx, std::make_shared<noop_route_resource>(),
+                         /*family=*/false);
+
+    const std::string path = "/files_" + std::string(1000000, '7');
+    auto result = rt.lookup_v2(ht::http_method::get, path);
+    LT_CHECK(result.found);
+    LT_CHECK(result.tier == htd::route_table::tier_hit::regex);
+    LT_CHECK(!rt.lookup_v2(ht::http_method::get, path + "x").found);
+LT_END_AUTO_TEST(route_table_regex_route_takes_very_long_path)
+
 LT_BEGIN_AUTO_TEST(route_table_suite, route_table_lookup_v2_miss_reports_none)
     htd::route_table rt;
     auto result = rt.lookup_v2(ht::http_method::get, "/never/registered");
