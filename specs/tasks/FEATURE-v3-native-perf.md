@@ -317,5 +317,29 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       interrupt can be allocation-free (eventfd/generation), whether the
       pending_ map nodes can be intrusive on op_state, and whether the
       watchdog timer_operation needs an allocation per rearm.
+      Recon (2026-12-27): the wake op is the PARK PRIMITIVE —
+      `connection_engine::wait_for_head` and `await_drain`
+      (connection_engine_request.cpp) construct one per loop iteration
+      and co_await it; the reader loop's `backend.wake()` completes all
+      pending wake ops, resuming the parked actors through the
+      completions→deliver→executor pipeline. Per park:
+      `make_shared<op_state>` with an EMPTY wake_payload (the node
+      itself is the cost, io_operation.cpp:278); `wake()`'s
+      `std::vector<shared_ptr<op_state>>` collector + `done.reserve`
+      (it gathers because finish_locked mutates pending_ — an
+      erase-during-iterate with saved next-iterators, or a dedicated
+      intrusive wake registry, would remove both the vector AND the
+      O(pending) scan per wake); a pending_ node insert/erase; the
+      completion-enqueue lambda; and the record deque. Design leads
+      ranked by count × risk: (1) wake() collector elimination
+      (0.76/req, internal, no contract change); (2) wake-op op_state
+      reuse — a wake-ops-only freelist or intrusive list on the owner
+      (1.11/req; op_state lifetime is shared_ptr-managed, so this is
+      either a typed freelist with refcount surgery or a park-slot
+      redesign — needs the DR-V3-004 op-kind contract checked first);
+      (3) completions inline-buffer fast path (the census already
+      coalesced the enqueue); (4) timer_operation rearm reuse (0.43/req,
+      watchdog-only); the pending_-map node churn (1.17/req) is the
+      deepest cut and last.
 - [ ] TDD per the Stage-2.1 discipline; local battery; honest
       before/after malloc counts; CI rounds; merge to v3 when green.
