@@ -1,4 +1,46 @@
 Version 3.0.0 - 2026-10-10
+		Recycle the per-operation state blocks and drain
+			wake nudges inline: the Stage-2.2 re-census
+			ranked the op-submission/wake complex as the
+			next engine allocation site after the coroutine
+			frames — the wake operation is the park
+			primitive (wait_for_head and await_drain park a
+			route actor on one per loop iteration, the
+			reader loop's backend wake() completes them),
+			and each of the eight typed operations built
+			one fused control-block+op_state block per
+			construction and freed it at refcount zero. All
+			eight constructors now route through
+			op_state_pool via std::allocate_shared: the
+			recycling allocator hands out one uniform size
+			class (every op payload is inline in the
+			op_state variant), keeps a 64-block retention
+			bound, bypasses oversize requests and every
+			sanitizer build, and never touches the
+			shared_ptr contract — recycling fires only at
+			the last release, pinned by a dedicated test.
+			backend wake() drains pending_ inline with
+			saved next-iterators (finish_locked only
+			erases), removing the collector vector, the
+			double full-map scan, and the shared_ptr
+			refcount churn of copying pending wakes aside.
+			Measured (callgrind, four runs per side,
+			identical 288-request managed h1-tls
+			workload): the op-construction sites are
+			structurally zero in every after-run (wake
+			1.11/request, managed wake 0.76, timer 0.43,
+			read/accept/write), the pool carving only 87
+			warm-up blocks; attributed malloc mean 15.89 ->
+			14.39 per request; total instructions 30.77M
+			-> 29.51M (-4.1%); saturation parity held
+			(managed 15,194 vs external 14,364 RPS at 8
+			parallel clients). The suite pins the Stage-2.1
+			lessons: the while/yield spinlock, the
+			sanitizer bypass, and a 4-lane cross-free
+			concurrent hammer (4187 checks). Local battery
+			green across the task/io/concurrency suites, h1
+			plaintext and tls parity, native e2e, websocket
+			e2e and quic native owner.
 		Widen the udp contract's wall-clock completion waits
 			to the 10s unit-suite house norm: the freebsd
 			acceptance lane failed io_udp_backend's

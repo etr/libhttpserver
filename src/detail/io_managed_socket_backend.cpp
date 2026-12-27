@@ -204,15 +204,19 @@ void io_managed_socket_backend::release_connection(std::uint64_t id) {
 }
 
 std::size_t io_managed_socket_backend::wake() {
+    // Inline drain: finish_locked only erases from pending_, so a saved
+    // next-iterator walks the map while wake ops complete in place — no
+    // collector vector, no second full-map scan, no shared_ptr refcount
+    // churn copying the pending wakes aside (wake() runs on every reader
+    // nudge).
     completions done;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        std::vector<std::shared_ptr<op_state>> wakes;
-        for (const auto& entry : pending_) {
-            if (entry.second->kind() == io_op_kind::wake) wakes.push_back(entry.second);
+        for (auto it = pending_.begin(); it != pending_.end(); ) {
+            const auto next = std::next(it);
+            if (it->second->kind() == io_op_kind::wake) finish_locked(it->second, {}, done);
+            it = next;
         }
-        done.reserve(wakes.size());
-        for (const auto& op : wakes) finish_locked(op, {}, done);
         notify_locked();
     }
     deliver(done);

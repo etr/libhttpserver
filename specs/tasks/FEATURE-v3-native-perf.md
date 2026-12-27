@@ -312,7 +312,7 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       5. spawn/task bookkeeping ~0.8/req (spawn_impl 0.40 +
          task_frame_base 0.21 + pool fresh carve-outs 0.22 — the pool's
          own residual, working as designed).
-- [ ] Design the op-submission/wake intervention from the source: what
+- [x] Design the op-submission/wake intervention from the source: what
       wake_operation allocates per wake, whether the dispatch-loop
       interrupt can be allocation-free (eventfd/generation), whether the
       pending_ map nodes can be intrusive on op_state, and whether the
@@ -355,5 +355,36 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       directly: the while/yield spinlock pattern, the sanitizer bypass,
       the retention bound against the warm-RSS probe, and a
       concurrent-hammer regression in the style of task_frame_pool_test.
-- [ ] TDD per the Stage-2.1 discipline; local battery; honest
-      before/after malloc counts; CI rounds; merge to v3 when green.
+- [x] TDD: `test/unit/op_state_pool_test.cpp` — round-trip recycling, all
+      eight op kinds route through the pool, shared_ptr holders gate
+      recycling (the LAST release returns the block), the 64-block
+      retention bound (the first version of the bound test churned
+      sequentially and never built retention — each freed block is popped
+      by the next construction; the corrected test holds all eighty live
+      at once, mirroring the frame-pool suite), oversize bypass, a
+      4-lane × 64-burst cross-free hammer plus end-to-end wake_operation
+      races, and drain: **4187/4187 checks green**.
+- [x] Local battery (clean out-of-tree `/tmp/stage22-bld` build of this
+      branch): op_state_pool, io_operation, io_backend_contract,
+      io_epoll_backend, io_connection_owner, connection_engine,
+      task_frame_pool (the suites of every changed file) all 0 failures;
+      the full engine battery — task_core/cancellation/race/resume/stop/
+      executor, drain_scope, request_lifecycle, worker_pool,
+      fake_io_backend, consumer_v3_concurrency, timed_resume, peer
+      policy, cookie wire, native_http1_parity/e2e/tls_parity,
+      quic_native_owner, native_websocket_e2e.sh — all green. cpplint
+      clean; `git diff --check` clean.
+- [x] Measurement (honest, repeated): the op-construction sites are
+      structurally ZERO in every after-run — wake 1.11/req, managed
+      wake() 0.76, timer 0.43, read 0.18, accept/write — with the pool
+      carving only 87 warm-up blocks (0.3/req) before steady freelist
+      reuse. Census attributed mean over four runs per side:
+      **15.89 → 14.39 mallocs/request** (run spread ±1.16 — the
+      site-level zeroing is the deterministic evidence, the total's
+      noise band overlaps the delta; the same honesty the frame pool's
+      measurement carried). Total instructions 30.77M → 29.51M mean
+      (**−4.1%**, larger than Stage 2.1's −1.8%). RPS parity held at 8
+      parallel clients: managed 15,194 vs external 14,364 summed
+      (1.06×, inside the 0.67–1.09× band; external swung low this run,
+      its known 12k–18k range).
+- [ ] CI rounds per the Stage-1 discipline; merge to v3 when green.
