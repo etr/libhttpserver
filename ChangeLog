@@ -41,6 +41,18 @@ Version 3.0.0 - 2026-10-10
 			green across the task/io/concurrency suites, h1
 			plaintext and tls parity, native e2e, websocket
 			e2e and quic native owner.
+		Widen the udp contract's waits to 30s: the third
+			occurrence on the freebsd acceptance lane burned
+			the full widened 10,036ms while the same roll's
+			other matrix leg passed and the op_state_pool
+			suite was green on the same VM — the stall window
+			matches the roll's own by-design spinner tests
+			(connection_engine's 10s body-idle, the 8s
+			chaos/race suites) which under gmake check -j2
+			consume both vCPUs of the QEMU guest while the
+			managed completion thread waits for a slice.
+			The 30s bound clears every neighbor window in
+			the roll; completion semantics unchanged.
 		Widen the udp contract's wall-clock completion waits
 			to the 10s unit-suite house norm: the freebsd
 			acceptance lane failed io_udp_backend's

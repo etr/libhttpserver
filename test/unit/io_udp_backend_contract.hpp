@@ -63,16 +63,22 @@ bool wildcard_destination_contract(int family) {
     hd::udp_send_operation send(owner, 2, payload, destination);
     receive.submit(backend);
     send.submit(backend);
-    // 10s completion deadline, the unit-suite house norm: ops complete in
-    // ~1-90ms (40ms typical, 70-90ms measured under 6-spinner 2-CPU load),
-    // but the acceptance VM lanes run the whole `gmake check -j2` roll on a
-    // 2-vCPU QEMU guest whose starvation tail exceeds a 3s budget — ledger:
-    // PR #386 attempt 1 (tls-no) and attempt 2 (tls-yes) each burned exactly
-    // one 3s wait in native_message_metadata_and_lifecycle while the same
-    // call passed the other leg in 40.77ms; the ws-e2e drain budget hit the
-    // same class before this (2e408cab). Widening changes no assertion: a
-    // completion that never arrives still fails the contract.
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    // 30s completion deadline: ops complete in ~1-90ms (40ms typical,
+    // 70-90ms measured under 6-spinner 2-CPU load), but the acceptance VM
+    // lanes run the whole `gmake check -j2` roll on a 2-vCPU QEMU guest
+    // whose starvation tail exceeds a 3s budget AND a 10s one — ledger:
+    // PR #386 attempt 1 (tls-no, 3s) and attempt 2 (tls-yes, 3s) each
+    // burned exactly one wait in native_message_metadata_and_lifecycle
+    // while the same call passed the other leg in 40.77ms, and PR #388's
+    // roll burned the full widened 10,036ms on the tls-yes leg while the
+    // tls-no leg passed and the same roll's op_state_pool suite was green
+    // on the same VM — the stall window matches the roll's own by-design
+    // spinner tests (connection_engine's 10s body-idle, the 8s chaos and
+    // race suites), which under -j2 consume both vCPUs for their whole
+    // runtime while the managed completion thread waits for a slice. The
+    // 30s bound clears every neighbor window in the roll. Completion
+    // semantics unchanged: an op that never arrives still fails.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     while ((!receive.state()->applied() || !send.state()->applied()) && std::chrono::steady_clock::now() < deadline) {
         ex.run_pending();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -98,10 +104,11 @@ bool udp_contract(int family = AF_INET) {
     backend.adopt_datagram(1, a);
     backend.adopt_datagram(2, b);
     auto wait = [&](const auto& state) {
-        // Same 10s house-norm deadline as the wildcard contract above: the
-        // managed dispatch thread must be scheduled to complete an op, and
-        // the acceptance VM lanes can starve it past a 3s budget.
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        // Same 30s bound as the wildcard contract above: the managed
+        // dispatch thread must be scheduled to complete an op, and the
+        // acceptance VM lanes can starve it for a whole -j2 neighbor's
+        // runtime.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         while (!state->applied() && std::chrono::steady_clock::now() < deadline) {
             ex.run_pending();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));

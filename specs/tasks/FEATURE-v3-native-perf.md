@@ -387,4 +387,23 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       parallel clients: managed 15,194 vs external 14,364 summed
       (1.06×, inside the 0.67–1.09× band; external swung low this run,
       its known 12k–18k range).
-- [ ] CI rounds per the Stage-1 discipline; merge to v3 when green.
+- [x] CI round 1 (PR #388, head ffd64357): every code gate green on the
+      first pass — native no/yes, linux, windows, mingw64 (the PSK drain
+      check did not recur), all twelve fuzz targets, CodeQL, Verify
+      Build, ChangeLog check; package validation linux/freebsd/mingw64
+      green. Three non-verdicts: the recurring macos no-runner
+      cancellation AND the acceptance darwin lane cancelled the same way
+      (both need macOS runners — the pool was dry); and the freebsd
+      acceptance lane failed io_udp_backend's
+      native_message_metadata_and_lifecycle AGAIN — occurrence three of
+      the documented starvation class, this time burning the full
+      WIDENED 10,036 ms on the tls-yes leg while the tls-no leg passed
+      and the same roll's op_state_pool suite was green on the same VM
+      (the change exonerated by the roll's own evidence). The stall
+      window matches the roll's by-design spinners under `gmake check
+      -j2` on the 2-vCPU QEMU guest (connection_engine's 10s body-idle,
+      the 8s chaos/race suites consume both vCPUs while the managed
+      completion thread waits for a slice) — the three-occurrence bar is
+      met and the repair widens both udp contract waits to 30s, clearing
+      every neighbor window in the roll; local widened run green (44ms
+      native twin). New head rolls CI again; merge to v3 when green.
