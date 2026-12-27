@@ -428,6 +428,14 @@ class task_awaiter final {
     task_frame_base* consumer_ = nullptr;
 };
 
+// Frame pooling seam (Stage 2.1): the bounded detail free-list pool behind
+// promise_type's frame allocation. Declared here because the promise
+// operators are templates instantiated across every engine TU; the pool
+// itself stays internal. May propagate bad_alloc like plain new.
+void* task_frame_allocate(std::size_t size);
+void task_frame_deallocate_sized(void* pointer, std::size_t size) noexcept;
+void task_frame_deallocate_unsized(void* pointer) noexcept;
+
 }  // namespace detail
 
 template<typename T>
@@ -453,6 +461,20 @@ class [[nodiscard]] task {
         }
 
         void unhandled_exception() noexcept { capture_exception(); }
+
+        // Frames recycle through the bounded detail pool (Stage 2.1): the
+        // per-request actor chain is ~10 heap frames, and the pool trades
+        // the malloc/free round trips for two short locked sections.
+        // Instrumented builds bypass it to keep frame-lifetime detection.
+        static void* operator new(std::size_t size) {
+            return detail::task_frame_allocate(size);
+        }
+        static void operator delete(void* pointer, std::size_t size) noexcept {
+            detail::task_frame_deallocate_sized(pointer, size);
+        }
+        static void operator delete(void* pointer) noexcept {
+            detail::task_frame_deallocate_unsized(pointer);
+        }
 
         static void pack_result(void* erased_promise, void* erased_block) {
             auto& promise = *static_cast<promise_type*>(erased_promise);
@@ -537,6 +559,17 @@ class [[nodiscard]] task<void> {
         }
 
         void unhandled_exception() noexcept { capture_exception(); }
+
+        // The same bounded frame pool as the typed promise (Stage 2.1).
+        static void* operator new(std::size_t size) {
+            return detail::task_frame_allocate(size);
+        }
+        static void operator delete(void* pointer, std::size_t size) noexcept {
+            detail::task_frame_deallocate_sized(pointer, size);
+        }
+        static void operator delete(void* pointer) noexcept {
+            detail::task_frame_deallocate_unsized(pointer);
+        }
 
         static void pack_result(void* erased_promise, void* erased_block);
     };

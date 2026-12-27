@@ -103,14 +103,160 @@ zero-error validation on every run. Diagnostics retained under
       cancellation, h1-tls parity, quic native owner, peer policy, cookie
       wire, epoll suite 34/34).
 
+- [x] CI round 3 (PR #384, pushed as 50edbd94): the full roll green on every
+      repo gate — native no/yes, package validation linux/macos/darwin/
+      freebsd, windows, mingw64, all twelve fuzz targets, CodeQL and the
+      ChangeLog check (Codacy advisory `action_required`, the same state
+      PR #383 merged with). Merged into `v3` at 67f68653 on 2026-12-26.
+
 **Honest boundary:** v2's h1 ceiling (~29.5k+ RPS) still exceeds v3's best mode
 (~13k). The remaining gap is the shared engine cost measured above, not the
 dispatch path — queued as Stage 2 toward the all-axes objective.
 
-## Stage 2 (open): the structural engine cost
+**False alarm, corrected (2026-12-26):** an earlier note here claimed the
+merged Stage-1 work carried a latent TLS-path race ("crashes 2-of-3 on
+pristine merged v3"). That was wrong. The crashing runs all came from the
+main worktree's incrementally-rebuilt build directory, which had digested
+the Stage-2 experiment chain (pool wiring, allocator variants, kill-switch,
+a failed stash, a stale-generated-Makefile failure) and kept poisoned object
+combinations alive through partial relinks. Fresh builds tell the truth:
+pre-merge 8ccba50e 5/5, the exact merge 67f68653 **10/10**, and the merge +
+the full Stage-2 frame pool **10/10** — all on this machine, same conditions.
+The uncommitted "TOCTOU fold" attempted for the phantom race was reverted;
+the shipped 50edbd94 fence form stands as CI validated it. Lessons
+recorded: (1) engine-affecting experiments get clean-build validation — an
+incremental build dir that has eaten several experiment rounds is
+untrustworthy evidence; (2) a `git stash push` whose output was swallowed
+was misread as success and silently kept experimental code in the tree —
+verify the tree, not the command's exit; (3) a fresh-build reproduction
+gate should precede any regression claim. The main worktree's build dir is
+slated for a full nuke-and-rebuild before further local gates.
 
-The callgrind profile attributes the remaining v2 ceiling gap to the shared
-engine path: mutex ~14% and malloc/free ~11% of per-request instructions in
-both loop modes. Next-stage target toward the user's all-axes objective:
-per-connection field/arena allocation and reduced submission-path locking.
-Measured, attributed, queued — no further claim made.
+## Stage 2 (commissioned 2026-12-26): the structural engine cost
+
+The Stage-1 profile attributes the remaining v2 ceiling gap to the shared
+engine path: mutex ~13-14% and allocation ~14-25% of a worker thread's
+instructions. **Census (2026-12-26, callgrind `--separate-callers=6` on malloc
+plus massif, 288-request workload): ~29 malloc + ~29 free per request across
+driver and worker threads.** Ranked churn sites:
+
+1. **Coroutine frames ~10/request** — the `task<T>::promise_type` actor chain
+   (serve_one, route_loop, dispatch_request, run_handler, wait_for_head and
+   nested awaits), each a heap block via compiler-generated frame allocation.
+   Internal-only (`src/httpserver/concurrency/task.hpp` + `src/concurrency/
+   task.cpp`), one uniform mechanism.
+2. **String/fields churn ~3.5/request** — `fields::append` (298) and
+   `basic_string` (732) through the head-parse path; the storage types are
+   public-header surface (`http/fields.hpp`), so changes are API-sensitive.
+3. **IO control ops ~1.5/request combined** — `wake_operation` make_shared
+   (98), timer operations (45), `pending_` map rehash via submit (120), the
+   completion-enqueue lambda (39, already coalesced per drain cycle).
+4. **Response outbox buffer: exactly 1/request** — `release_buffer_locked`
+   frees the sink buffer at drain so every request re-allocates. Retention
+   would violate the pinned resource contract
+   (`accepted_replacement_releases_old_capacity_after_copy` asserts
+   `response_queue_bytes == 0` after drain, which the 1 MB warm-RSS probe is
+   built on) — REJECTED unless the budget model itself is renegotiated; the
+   single allocation is already the per-request minimum.
+
+**Staged plan:** 2.1 pools the coroutine frames (biggest count, internal
+mechanism, guarded by the task/drain/concurrency suites and the sanitizer
+fuzz lanes); 2.2 re-profiles and takes the next-ranked site by
+count × contract-risk. Branch synced onto the v3 merge (67f68653).
+
+### Stage 2.1: coroutine frame pooling
+
+- [x] Design: a bounded, size-classed free list behind
+      `task<T>::promise_type::operator new/delete`; fixed pool memory charged
+      as engine overhead, not per-request budget; no public ABI change.
+      `task_frame_pool` (`src/httpserver/detail/frame_pool.hpp` +
+      `src/concurrency/frame_pool.cpp`): five power-of-two classes (usable
+      240/496/1008/2032/4080), 16 blocks retained per class (~127 KiB worst
+      case, under the 1 MB warm-RSS probe budget), a 16-byte block header
+      carrying the class index so the UNSIZED destruction path routes as
+      reliably as the sized one, one spinlock freelist per class. Oversize
+      frames bypass to the heap. Sanitizer builds bypass the pool entirely
+      — reused blocks would read as valid heap and mute ASan/TSan/MSan
+      frame-lifetime detection. The public `task.hpp` cannot include the
+      internal header, so both promise types forward a declared seam
+      (`detail::task_frame_allocate` / `task_frame_deallocate_sized` /
+      `task_frame_deallocate_unsized`) defined in the pool's translation
+      unit; the operators stay templates-in-header (no ABI change), and
+      heap elision was exonerated up front (a plain-new-through-the-seam
+      probe ran green before the pool existed).
+- [x] TDD: `test/unit/task_frame_pool_test.cpp` — LIFO reuse, size-class
+      isolation + oversize bypass (routing assertions, not pointer identity:
+      glibc tcache legally returns the same address on a direct round
+      trip), retention bound (24 frees → 16 retained, 8 dropped), real
+      `task<void>` frames route through the pool, drain, and a concurrent
+      hammer: 4 lanes × 16 blocks × 64 bursts, each lane freeing the
+      PREVIOUS lane's blocks, with a per-burst uniqueness tripwire. The
+      hammer is the regression that matters: a one-shot burst did NOT
+      catch the broken lock; the sustained cross-lane form aborts on it
+      (verified: exit 134 with the broken lock, all checks green with the
+      fix).
+- [x] The bug the hammer caught: `slot.gate.test_and_set(acquire)` called
+      once with the result discarded is NOT a spinlock — no mutual
+      exclusion, two lanes pop the same freelist head, one block handed to
+      two live coroutine frames (crash sites varied: response_writer
+      actor, null task_awaiter frame, fixture teardown). Isolated in the
+      clean merge build: a diagnosis seam that bypassed the pool ran 10/10
+      green while the real pool crashed 3/3, indicting the pool's own code
+      and only it. Fix: the `while (gate.test_and_set(acquire)) yield();`
+      pattern at all four critical sections.
+- [x] Local battery (clean `/tmp/bisect-merge/bld`, the merge 67f68653 +
+      the pool, everything AFTER the lock fix): task_core,
+      task_cancellation, task_race, task_resume_signal,
+      task_stop_inside_handler, task_executor, drain_scope,
+      connection_engine, request_lifecycle, worker_pool, io_operation,
+      io_backend_contract, io_connection_owner, io_epoll_backend,
+      fake_io_backend — every suite 0 failures; task_frame_pool 6 tests 0
+      failures; consumer_v3_concurrency, consumer_v3_timed_resume,
+      consumer_v3_peer_policy_runtime exit 0; consumer_v3_cookie_wire
+      2/2; native_http1_parity, native_http1_e2e, native_http1_tls_parity
+      0 failures; native_websocket_e2e.sh all lanes PASS;
+      quic_native_owner 485/485 checks. cpplint clean on all four C++
+      files; `git diff --check` clean.
+- [x] Measurement (honest): callgrind, -O1 -g, identical 288-request
+      managed h1-tls workload, the old consumer built the same way against
+      the old headers + archive (`v3_consumer_old_o1`). Operator new:
+      38,324 → 34,492 calls (**133.1 → 119.8 per request, −13.3, −10%**);
+      3,482 frame allocations routed through the pool (12.1/request,
+      matching the census) with only 36 fresh heap carve-outs and 11 heap
+      releases; total instructions 30.78M → 30.24M (−1.8%); malloc/free
+      ledgers balanced on both sides (no leak signal). Saturation parity
+      held: pooled managed 15,044 vs external 15,698 RPS at 8 parallel
+      clients (0.96×, inside the Stage-1 0.67–1.09× band). Method note
+      for the Stage-2.2 re-profile: count malloc/free totals, not
+      name-annotated operator-new arcs — callgrind emits most arcs with
+      bare callee ids (a name-only parser read this same pooled file as
+      "one new per request", wrong by ~120×), and the sized/unsized
+      `operator delete` pair double-attributes its arcs in BOTH files; the
+      malloc/free ledger is the ground truth. The ~120 remaining
+      allocations per request are the non-frame census: strings/fields
+      ~3.5, io control ops ~1.5, TLS/test-harness churn — Stage 2.2
+      territory.
+- [x] CI round (PR #386, head a1280b7d): every code gate green on the first
+      pass — native no/yes, linux, windows, mingw64, darwin, all twelve fuzz
+      targets, CodeQL, Verify Build, ChangeLog check; package validation
+      green after the recurring macos no-runner cancellation got its
+      single-job rerun (the 2e408cab-era remedy). The freebsd acceptance
+      lane failed ONE test twice: io_udp_backend's
+      native_message_metadata_and_lifecycle burned exactly one 3-second
+      wait each time (attempt 1: tls-no leg; attempt 2: tls-yes leg — while
+      the SAME call in the same tls-no leg passed the rerun in 40.77 ms,
+      proving nondeterminism). The pool is exonerated by mechanism and by
+      evidence: the udp/kqueue dispatch path creates no task<T> frames, so
+      the pool intercepts nothing in that binary; the pool suite itself
+      passed 4188/4188 on the same FreeBSD VM in the same roll; darwin
+      (kqueue too) passed the identical 236-test roll; 40/40 local runs
+      plus 6-spinner 2-CPU starvation runs completed in 70–90 ms against
+      the 3,000 ms budget. Verdict: the documented load-sensitive deadline
+      class of the acceptance VM lanes (the ws-e2e 250 ms budget and
+      cookie_wire precedents), with this contract's 3 s wait as the one
+      outlier against the unit-suite house norm of 10 s deadlines. Repair:
+      both wall-clock waits in io_udp_backend_contract.hpp widened to 10 s
+      (completion semantics unchanged — an op that never arrives still
+      fails the contract), ledger comment in the header; local widened runs
+      green unloaded (46 ms) and under the spinner recipe (82 ms, 120×
+      headroom). New head rolls CI again; merge to v3 when green.

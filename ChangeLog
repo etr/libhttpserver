@@ -1,4 +1,66 @@
 Version 3.0.0 - 2026-10-10
+		Widen the udp contract's wall-clock completion waits
+			to the 10s unit-suite house norm: the freebsd
+			acceptance lane failed io_udp_backend's
+			native_message_metadata_and_lifecycle twice on
+			PR #386, each time by exactly one 3s wait burning
+			its full deadline (tls-no leg, then tls-yes leg —
+			while the same call passed the other leg's rerun
+			in 40.77ms), with every other op completing in
+			milliseconds. The failure is the acceptance VM
+			lanes' documented starvation class, not the code
+			under test: ops complete in ~1-90ms (70-90ms
+			measured locally under a 6-spinner 2-CPU recipe)
+			against the 3000ms budget, and these 2-vCPU QEMU
+			guests run the whole gmake check -j2 roll — the
+			ws-e2e drain budget (2e408cab) and cookie_wire
+			hit the same class before this. Both waits in
+			test/unit/io_udp_backend_contract.hpp (the
+			udp_contract wait lambda and the wildcard
+			destination deadline) move to 10s like every
+			other unit-suite deadline; completion semantics
+			unchanged — an op that never arrives still
+			fails the contract.
+		Pool the per-request coroutine frames behind
+			task<T>::promise_type's allocation: the Stage-1
+			profile attributed the remaining v2-ceiling gap to
+			shared engine cost, and the malloc census ranked
+			the promise_type actor chain first (~10 heap
+			frames per request: serve_one, route_loop,
+			dispatch_request, run_handler and nested awaits).
+			Both task<T>::promise_type operator new/delete
+			pairs now route through task_frame_pool, a
+			bounded size-classed free list (five power-of-two
+			classes, 16 blocks retained per class, ~127 KiB
+			worst case — engine overhead, not per-request
+			budget) whose 16-byte block header routes the
+			unsized destruction form as reliably as the sized
+			one. Oversize frames bypass to the heap, and
+			sanitizer builds bypass the pool entirely so
+			ASan/TSan/MSan keep full frame-lifetime fidelity.
+			The public task.hpp cannot include an internal
+			header, so the operators forward a declared seam
+			(task_frame_allocate/deallocate_sized/
+			deallocate_unsized) defined in the pool's own
+			translation unit — no ABI change. The lock lesson
+			is pinned by a concurrent-hammer regression
+			(64 bursts, four lanes freeing the previous lane's
+			blocks): std::atomic_flag::test_and_set called
+			ONCE is not a lock, and that test aborts on it.
+			Measured (callgrind, -O1 -g, identical 288-request
+			managed h1-tls workload): operator new 133.1 ->
+			119.8 per request (-10%), 3,482 frame allocations
+			served from the pool with 36 fresh heap carve-outs
+			and 11 releases, total instructions -1.8%;
+			saturation parity held (managed 15,044 vs
+			external 15,698 RPS at 8 parallel clients).
+			Local battery: task/cancellation/race/resume/stop/
+			executor suites, drain_scope, connection engine,
+			request lifecycle, worker pool, the io suites,
+			consumer concurrency/timed-resume/peer-policy/
+			cookie-wire lanes, h1 plaintext and tls parity,
+			native e2e, websocket e2e, quic native owner
+			(485 checks) — all green.
 		Repair the managed loop's saturation lock convoy and
 			gate the ceiling with a parallel-client lane:
 			callgrind showed the managed mode executing 11%
