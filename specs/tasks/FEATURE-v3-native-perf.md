@@ -236,4 +236,27 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       allocations per request are the non-frame census: strings/fields
       ~3.5, io control ops ~1.5, TLS/test-harness churn — Stage 2.2
       territory.
-- [ ] CI rounds per the Stage-1 discipline; merge to v3 when green.
+- [x] CI round (PR #386, head a1280b7d): every code gate green on the first
+      pass — native no/yes, linux, windows, mingw64, darwin, all twelve fuzz
+      targets, CodeQL, Verify Build, ChangeLog check; package validation
+      green after the recurring macos no-runner cancellation got its
+      single-job rerun (the 2e408cab-era remedy). The freebsd acceptance
+      lane failed ONE test twice: io_udp_backend's
+      native_message_metadata_and_lifecycle burned exactly one 3-second
+      wait each time (attempt 1: tls-no leg; attempt 2: tls-yes leg — while
+      the SAME call in the same tls-no leg passed the rerun in 40.77 ms,
+      proving nondeterminism). The pool is exonerated by mechanism and by
+      evidence: the udp/kqueue dispatch path creates no task<T> frames, so
+      the pool intercepts nothing in that binary; the pool suite itself
+      passed 4188/4188 on the same FreeBSD VM in the same roll; darwin
+      (kqueue too) passed the identical 236-test roll; 40/40 local runs
+      plus 6-spinner 2-CPU starvation runs completed in 70–90 ms against
+      the 3,000 ms budget. Verdict: the documented load-sensitive deadline
+      class of the acceptance VM lanes (the ws-e2e 250 ms budget and
+      cookie_wire precedents), with this contract's 3 s wait as the one
+      outlier against the unit-suite house norm of 10 s deadlines. Repair:
+      both wall-clock waits in io_udp_backend_contract.hpp widened to 10 s
+      (completion semantics unchanged — an op that never arrives still
+      fails the contract), ledger comment in the header; local widened runs
+      green unloaded (46 ms) and under the spinner recipe (82 ms, 120×
+      headroom). New head rolls CI again; merge to v3 when green.
