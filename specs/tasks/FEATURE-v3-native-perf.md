@@ -270,4 +270,14 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       time on this PR (the failing rounds had skipped it behind the
       matrix). Codacy carries the same `action_required` advisory state
       PR #383 merged with; `publish`/`Verify` skipped by design. Merged
-      into v3 at 72b11845 on 2026-12-27.
+      into v3 at 72b11845 on 2026-12-27. Post-merge roll on the merge
+      commit: all four v3-push workflows green — native + the twelve fuzz
+      targets, CodeQL, Verify Build, and package validation on every
+      lane (linux, freebsd direct; mingw64 after its one-occurrence
+      `elapsed < 100ms` PSK drain check — a wine-scheduler tail, one
+      check of 163, passed the same roll's shared leg and both PR
+      rounds, green on the single-job rerun; macos after two
+      runnerless cancellations, the documented recurring infra class,
+      green on the third attempt). Acceptance/ChangeLog workflows do
+      not fire on v3 pushes by design; the PR-head roll already carried
+      their green (round 2, including the acceptance `full` job).
