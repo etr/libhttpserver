@@ -341,5 +341,19 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       coalesced the enqueue); (4) timer_operation rearm reuse (0.43/req,
       watchdog-only); the pending_-map node churn (1.17/req) is the
       deepest cut and last.
+      Design resolution (2026-12-27): pending_ is an `unordered_map`
+      (erase-during-iterate safe with saved next-iterators —
+      finish_locked never inserts), so slice 1 rewrites wake() to drain
+      inline with no collector vector and one small `done` allocation;
+      slice 2 replaces `make_shared<op_state>` with
+      `std::allocate_shared` over a bounded thread-safe recycling
+      allocator sized for the FUSED control block + op_state — the
+      shared_ptr lifetime contract is untouched (recycling fires only at
+      refcount-0), op_state is one uniform size class (every op payload
+      is inline in the variant; udp's owned bytes stay separate), and it
+      covers ALL SIX op kinds (~2/req). The Stage-2.1 pool lessons apply
+      directly: the while/yield spinlock pattern, the sanitizer bypass,
+      the retention bound against the warm-RSS probe, and a
+      concurrent-hammer regression in the style of task_frame_pool_test.
 - [ ] TDD per the Stage-2.1 discipline; local battery; honest
       before/after malloc counts; CI rounds; merge to v3 when green.
