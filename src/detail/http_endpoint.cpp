@@ -43,10 +43,10 @@ http_endpoint::~http_endpoint() {
 }
 
 void http_endpoint::normalize_url_complete() {
-    if (url_complete[url_complete.size() - 1] == '/') {
-        url_complete = url_complete.substr(0, url_complete.size() - 1);
+    if (!url_complete.empty() && url_complete.back() == '/') {
+        url_complete.pop_back();
     }
-    if (url_complete[0] != '/') {
+    if (url_complete.empty() || url_complete[0] != '/') {
         url_complete = "/" + url_complete;
     }
 }

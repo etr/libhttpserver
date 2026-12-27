@@ -52,6 +52,16 @@ LT_BEGIN_AUTO_TEST(http_endpoint_suite, http_endpoint_default)
     LT_CHECK_EQ(test_endpoint.is_regex_compiled(), false);
 LT_END_AUTO_TEST(http_endpoint_default)
 
+// GCC 15's hardened libstdc++ (Ubuntu 26.04 runners) aborts on the
+// out-of-bounds index normalize_url_complete() used to make on an empty
+// registration URL: url_complete[size() - 1] with size() == 0 read
+// operator[](SIZE_MAX). An empty registration must normalize to "/".
+LT_BEGIN_AUTO_TEST(http_endpoint_suite, http_endpoint_empty_string_registration)
+    http_endpoint test_endpoint("", false, true, true);
+
+    LT_CHECK_EQ(test_endpoint.get_url_complete(), "/");
+LT_END_AUTO_TEST(http_endpoint_empty_string_registration)
+
 LT_BEGIN_AUTO_TEST(http_endpoint_suite, http_endpoint_from_string_registration)
     http_endpoint test_endpoint("/path/to/resource", false, true, true);
 
