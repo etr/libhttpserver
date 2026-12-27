@@ -260,3 +260,14 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       fails the contract), ledger comment in the header; local widened runs
       green unloaded (46 ms) and under the spinner recipe (82 ms, 120×
       headroom). New head rolls CI again; merge to v3 when green.
+
+- [x] CI round 2 (PR #386, head 71194654 — the widened udp waits): the
+      full roll green on every gate — native no/yes, linux, macos (no
+      runner cancellation this round), windows, mingw64, darwin, freebsd
+      on BOTH the native lane and the acceptance matrix legs, all twelve
+      fuzz targets, CodeQL, Analyze (cpp), Verify Build, ChangeLog check —
+      and the acceptance `full` job ran its 18 gates green for the first
+      time on this PR (the failing rounds had skipped it behind the
+      matrix). Codacy carries the same `action_required` advisory state
+      PR #383 merged with; `publish`/`Verify` skipped by design. Merged
+      into v3 at 72b11845 on 2026-12-27.
