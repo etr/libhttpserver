@@ -43,10 +43,10 @@ http_endpoint::~http_endpoint() {
 }
 
 void http_endpoint::normalize_url_complete() {
-    if (url_complete[url_complete.size() - 1] == '/') {
-        url_complete = url_complete.substr(0, url_complete.size() - 1);
+    if (!url_complete.empty() && url_complete.back() == '/') {
+        url_complete.pop_back();
     }
-    if (url_complete[0] != '/') {
+    if (url_complete.empty() || url_complete[0] != '/') {
         url_complete = "/" + url_complete;
     }
 }
@@ -101,8 +101,7 @@ void http_endpoint::process_url_part(const vector<string>& parts,
 void http_endpoint::compile_regex_url() {
     url_normalized += "$";
     try {
-        re_url_normalized = std::regex(url_normalized,
-            std::regex::extended | std::regex::icase | std::regex::nosubs);
+        re_url_normalized = std::regex(url_normalized, route_regex_flags);
     } catch (std::regex_error& e) {
         throw std::invalid_argument("Not a valid regex in URL: " + url_normalized);
     }

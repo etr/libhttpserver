@@ -135,7 +135,8 @@ LT_BEGIN_AUTO_TEST(post_iterator_null_key_suite, unnamed_file_has_no_side_effect
             for (int chunk = 0; chunk < 2; ++chunk) {
                 MHD_Result r = MHD_NO;
                 LT_CHECK_NOTHROW(r = uploads.iterate_file(
-                    &f.conn, nullptr, filename, nullptr, nullptr, "data", 4));
+                    &f.conn, nullptr, filename, nullptr, nullptr,
+                    "data", /*off=*/chunk, 4));
                 LT_CHECK_EQ(r, MHD_YES);
                 LT_CHECK_EQ(f.req.get_args().size(), static_cast<size_t>(0));
                 LT_CHECK_EQ(f.req.get_files().size(), static_cast<size_t>(0));
@@ -152,11 +153,48 @@ LT_BEGIN_AUTO_TEST(post_iterator_null_key_suite, named_file_chunks_append)
     httpserver::webserver_config config;
     httpserver::detail::upload_pipeline uploads(config);
     LT_CHECK_EQ(uploads.iterate_file(
-        &f.conn, "f", "x", nullptr, nullptr, "hel", 3), MHD_YES);
+        &f.conn, "f", "x", nullptr, nullptr, "hel", /*off=*/0, 3), MHD_YES);
     LT_CHECK_EQ(uploads.iterate_file(
-        &f.conn, "f", "x", nullptr, nullptr, "lo", 2), MHD_YES);
+        &f.conn, "f", "x", nullptr, nullptr, "lo", /*off=*/3, 2), MHD_YES);
     LT_CHECK_EQ(std::string(f.req.get_arg_flat("f")), std::string("hello"));
 LT_END_AUTO_TEST(named_file_chunks_append)
+
+// GHSA-qvw3-v7p6-7hg7 regression: MHD feeds a file part in ~32 KB chunks,
+// each continuation at a growing offset. The chunks must assemble in order
+// with per-chunk amortized cost -- a many-chunk part that re-copied the
+// accumulated value on every chunk cost O(chunks^2) and pinned a worker
+// for tens of seconds on a single multi-MB upload.
+LT_BEGIN_AUTO_TEST(post_iterator_null_key_suite, named_file_many_chunks_assemble)
+    request_fixture f;
+    httpserver::webserver_config config;
+    httpserver::detail::upload_pipeline uploads(config);
+    const std::string chunk(32 * 1024, 'A');  // MHD post-processor chunk size
+    uint64_t off = 0;
+    for (int i = 0; i < 512; ++i) {  // 16 MB in 512 chunks
+        LT_CHECK_EQ(uploads.iterate_file(
+            &f.conn, "f", "x", nullptr, nullptr, chunk.data(), off,
+            chunk.size()), MHD_YES);
+        off += chunk.size();
+    }
+    LT_CHECK_EQ(f.req.get_arg_flat("f").size(),
+                static_cast<size_t>(512) * 32 * 1024);
+    LT_CHECK_EQ(std::string(f.req.get_arg_flat("f")).substr(0, 1),
+                std::string("A"));
+LT_END_AUTO_TEST(named_file_many_chunks_assemble)
+
+// A second part under the same key restarts at off == 0 and replaces the
+// stored value (set_arg_flat semantics on the first chunk), instead of
+// gluing the two parts' bytes together.
+LT_BEGIN_AUTO_TEST(post_iterator_null_key_suite, repeated_key_file_part_replaces)
+    request_fixture f;
+    httpserver::webserver_config config;
+    httpserver::detail::upload_pipeline uploads(config);
+    LT_CHECK_EQ(uploads.iterate_file(
+        &f.conn, "f", "x", nullptr, nullptr, "first", /*off=*/0, 5), MHD_YES);
+    LT_CHECK_EQ(uploads.iterate_file(
+        &f.conn, "f", "y", nullptr, nullptr, "2nd", /*off=*/0, 3), MHD_YES);
+    LT_CHECK_EQ(std::string(f.req.get_arg_flat("f")), std::string("2nd"));
+LT_END_AUTO_TEST(repeated_key_file_part_replaces)
 
 LT_BEGIN_AUTO_TEST_ENV()
     AUTORUN_TESTS()

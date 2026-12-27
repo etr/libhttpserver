@@ -1,3 +1,18 @@
+Version 2.0.2
+
+	Fixed an unauthenticated remote crash (SIGSEGV) from one long request
+		path matched against a route pattern: libstdc++'s default regex
+		matcher recursed once per path character, so ~30 KB exhausted an
+		8 MB thread stack before routing or auth ran. All route regexes
+		now compile with the loop-based matcher under libstdc++.
+		Thanks to Zackary Loevseth for the private report.
+	Fixed quadratic CPU exhaustion during multipart file uploads: each
+		~32 KB chunk re-copied the whole accumulated value, pinning a
+		worker for tens of seconds on a single 32 MB part before routing
+		or auth ran. Chunks now append in place. A second file part under
+		the same field name replaces the stored value instead of
+		concatenating. Thanks to NotAFlightRisk for the private report.
+
 Version 2.0.1
 
 	Fixed CI lint annotations for libcurl-required long types in the

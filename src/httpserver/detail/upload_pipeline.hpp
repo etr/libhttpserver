@@ -77,12 +77,15 @@ class upload_pipeline {
 
     // File-upload branch of the post iterator: mirror the value into the
     // request args (unless disk-only), then stream the chunk to disk (unless
-    // memory-only), per config_.file_upload_target. Contains the
-    // generateFilenameException guard.
+    // memory-only), per config_.file_upload_target. @p off is MHD's chunk
+    // offset: 0 for the first chunk of a value, growing for continuations —
+    // continuations append in place (grow_last_arg) instead of re-copying the
+    // value so an N-chunk value costs O(N), not O(N^2) (GHSA-qvw3-v7p6-7hg7).
+    // Contains the generateFilenameException guard.
     MHD_Result iterate_file(connection_context* conn, const char* key,
                             const char* filename, const char* content_type,
                             const char* transfer_encoding, const char* data,
-                            size_t size);
+                            uint64_t off, size_t size);
 
  private:
     // First chunk for a (key, filename) pair: choose the on-disk destination
