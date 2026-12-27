@@ -281,3 +281,41 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       green on the third attempt). Acceptance/ChangeLog workflows do
       not fire on v3 pushes by design; the PR-head roll already carried
       their green (round 2, including the acceptance `full` job).
+
+### Stage 2.2: the re-profiled census and the next-ranked site
+
+- [x] Re-census on the pooled engine (2026-12-27, callgrind
+      `--separate-callers=6` via the retained `cg_malloc` rig against the
+      code-identical pooled consumer, same 288-request managed h1-tls
+      workload, zero errors): engine-side malloc ≈ **15.5/request**
+      attributed (the Stage-2.0 unpooled ~29 minus the ~13.5 frames now
+      pooled — the ledgers reconcile). Attribution split engine-vs-harness
+      by caller chain: the consumer handler's own response construction
+      (the `main::{lambda(exchange&)}` stacks) is harness cost, not
+      engine — the Stage-2.0 census had folded it into the strings/fields
+      rank. Ranked ENGINE sites per request:
+      1. outbox complex ~4.0/req (reserve_buffer_locked 3.25 + sink::start
+         0.36 + open 0.30) — contract-pinned
+         (`accepted_replacement_releases_old_capacity_after_copy` +
+         the 1 MB warm-RSS probe), still REJECTED unless the budget
+         model is renegotiated;
+      2. **op-submission/wake complex ~4.6/req — the next-ranked
+         actionable site, fully internal** (wake_operation make_shared
+         1.11 + managed backend wake() 0.76 + pending_-map nodes 0.77 +
+         0.40 + timer_operation 0.43 + completion-enqueue 0.33 + record
+         deque 0.42 + reconcile_locked 0.32);
+      3. parse-side strings/fields ~1.5–2/req engine-side (fields storage
+         vector growth 0.65 + append/find_or_add_key/rebuild_cache) —
+         public-header surface (`http/fields.hpp`), API-sensitive;
+      4. exchange ctor 0.58/req (the per-request response buffer, the
+         census's known 1/req outbox buffer at this flag level);
+      5. spawn/task bookkeeping ~0.8/req (spawn_impl 0.40 +
+         task_frame_base 0.21 + pool fresh carve-outs 0.22 — the pool's
+         own residual, working as designed).
+- [ ] Design the op-submission/wake intervention from the source: what
+      wake_operation allocates per wake, whether the dispatch-loop
+      interrupt can be allocation-free (eventfd/generation), whether the
+      pending_ map nodes can be intrusive on op_state, and whether the
+      watchdog timer_operation needs an allocation per rearm.
+- [ ] TDD per the Stage-2.1 discipline; local battery; honest
+      before/after malloc counts; CI rounds; merge to v3 when green.
