@@ -259,7 +259,11 @@ jobs:
 
     - name: Install MinGW64 packages
       run: |
-        pacman --noconfirm -S --needed mingw-w64-x86_64-{toolchain,libtool,make,pkg-config,libsystre,doxygen,gnutls,graphviz,curl}
+        # doxygen/graphviz intentionally omitted: MSYS2 dropped the graphviz
+        # package, and this job only builds and tests the tarball (the doxygen
+        # invariant is a documented per-platform exclusion on Windows — see
+        # verify-build.yml TASK-090).
+        pacman --noconfirm -S --needed mingw-w64-x86_64-{toolchain,libtool,make,pkg-config,libsystre,gnutls,curl}
 
     - name: Build and install libmicrohttpd
       run: |
