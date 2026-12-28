@@ -438,3 +438,31 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       (the roll's own by-design durations reach 10s), and 30s clears
       every neighbor window with 3x headroom. New head rolls CI again;
       merge to v3 when green.
+
+- [x] Rounds 3-5 and the merge. Round 3 (9db1efc2, the armed-model
+      fix + the hammer regression): the hammer failed BOTH freebsd lanes
+      — and the stall decomposition added in round 4 (b7be2ca0) cracked
+      it: the failing round was round ZERO with the send applied and
+      transferred=1, the receive pending forever, the loop parked on a
+      correct infinite deadline — MY HAMMER ADDRESSED ITS SENDS TO THE
+      SENDER'S OWN ENDPOINT (endpoint(sender) instead of the receiver's);
+      the engine was right, the datagram went to the wrong socket
+      (b213be4a fixed the addressing). Two lessons recorded: the
+      decomposition pattern (print the stalled op's state + a loop
+      iteration probe — one CI round decomposed what hours of source
+      reading could not), and the re-read that showed dispatch_ready
+      ALREADY cleared the armed bits at dispatch time — the
+      process_event mirror is redundant-but-harmless (kept: it makes the
+      model faithful at the report point instead of the dispatch point).
+      Occurrence five of the REAL contract still burned the full 30s on
+      the tls-yes leg during round 4 (with the redundant fix in),
+      fingerprint now five deep: QEMU-freebsd acceptance VM only, never
+      darwin, never the package lane, 4-of-5 tls-yes, one full-budget
+      wait while everything else runs milliseconds, budget-proof across
+      3s/10s/30s — root cause still open; the contract's wait now prints
+      the same decomposition (8d17993d) so the next occurrence becomes
+      data. Round 5 (8d17993d): the FULL ROLL GREEN on every lane —
+      darwin, both freebsds, the acceptance full job's 18 gates (first
+      time on this PR since round 1), macos, mingw64, windows, all
+      fuzz targets, native no/yes, CodeQL, ChangeLog. Merged into v3
+      at 601ba803 on 2026-12-28.
