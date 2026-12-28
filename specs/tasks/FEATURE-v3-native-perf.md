@@ -406,4 +406,35 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       completion thread waits for a slice) — the three-occurrence bar is
       met and the repair widens both udp contract waits to 30s, clearing
       every neighbor window in the roll; local widened run green (44ms
-      native twin). New head rolls CI again; merge to v3 when green.
+      native twin). Round 2 (head 7c5e3ca6): every other lane green
+      (darwin and macos included — the runner drought cleared; mingw64
+      clean again), the freebsd rerun burned the FULL 30,035.8ms — the
+      widening strategy is dead: the stall is a lost wake, not
+      starvation. Root cause found in the source: the kqueue twin
+      registers datagram filters EV_ADD|EV_DISPATCH, and the kernel
+      AUTO-DISABLES a filter the moment it reports an event — but
+      `registration.armed` only tracked explicit EV_ENABLE/EV_DISABLE
+      changes, so after any event report it held stale set bits; the
+      next rearm then took rearm_locked's skip branch (`mask on, armed
+      on`), never issued the EV_ENABLE, and a datagram submitted in
+      that window sat unread forever — one op never completes, whatever
+      the budget (occurrences 1-4 all match: one full-budget wait, every
+      other op fast, legs flip-flopping with the race's timing window).
+      Epoll is immune (its rearm MODs EPOLLONESHOT unconditionally),
+      which is why every Linux roll was green and only the kqueue lanes
+      flaked; the bug PRE-DATES the perf stages (the state model has
+      carried the window since the kqueue twin's introduction — the
+      Stage-1/2 timing shifts merely widened its exposure). Fix:
+      process_event mirrors the kernel — record.armed clears the
+      reported direction at the event-report point, so the next rearm
+      issues the EV_ENABLE and EV_DISPATCH's reevaluated latent
+      readiness fires. Regression:
+      `datagram_rearm_survives_report_then_resubmit` in the kqueue
+      suite hammers the exact window (64 rounds of receive-resubmitted-
+      immediately-after-the-previous-completion racing the loop's
+      post-report reconcile; one lost datagram fails a 5s wait). The 30s
+      udp budgets STAY: independent of the lost wake, the scheduling
+      tail on the 2-vCPU VM under -j2 spinner neighbors is real
+      (the roll's own by-design durations reach 10s), and 30s clears
+      every neighbor window with 3x headroom. New head rolls CI again;
+      merge to v3 when green.

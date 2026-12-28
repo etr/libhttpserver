@@ -41,6 +41,29 @@ Version 3.0.0 - 2026-10-10
 			green across the task/io/concurrency suites, h1
 			plaintext and tls parity, native e2e, websocket
 			e2e and quic native owner.
+		Mirror kqueue's EV_DISPATCH auto-disable in the
+			armed-bit model: the kernel disables a filter
+			the moment it reports an event, but the kqueue
+			twin's registration.armed only tracked explicit
+			EV_ENABLE/EV_DISABLE changes — after any event
+			report it held stale set bits, the next rearm
+			took the skip branch, never issued the
+			EV_ENABLE, and a datagram submitted in that
+			window sat unread forever. One op then never
+			completes, whatever the wait budget: the
+			freebsd udp contract burned its full deadline
+			four times across three budgets (3s, 10s, 30s)
+			while every other op ran milliseconds and the
+			legs flip-flopped with the race's timing
+			window. Epoll is immune (its rearm MODs
+			EPOLLONESHOT unconditionally), so only the
+			kqueue lanes flaked; the window predates the
+			perf stages. process_event now clears the
+			reported direction at the event-report point,
+			so rearm always issues the EV_ENABLE and the
+			reevaluated latent readiness fires; the kqueue
+			suite gains a regression hammering the exact
+			report-then-resubmit window.
 		Widen the udp contract's waits to 30s: the third
 			occurrence on the freebsd acceptance lane burned
 			the full widened 10,036ms while the same roll's

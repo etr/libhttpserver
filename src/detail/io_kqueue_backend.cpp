@@ -150,8 +150,15 @@ void io_kqueue_backend::process_event(const struct kevent& event) {
         std::lock_guard<std::mutex> lock(mu_);
         const auto found = tokens_.find(token);
         if (closed_ || found == tokens_.end()) return;
-        const auto& record = *connections_.at(found->second);
+        auto& record = *connections_.at(found->second);
         if (!valid_event(record, event)) return;
+        // EV_DISPATCH auto-disabled this filter in the kernel the moment
+        // the event was reported; record.armed must mirror that, or the
+        // next rearm sees stale armed bits, skips the EV_ENABLE, and the
+        // disabled filter never reports again — a datagram submitted in
+        // that window can sit unread forever (epoll is immune: its rearm
+        // MODs EPOLLONESHOT unconditionally on every interest change).
+        record.armed &= ~direction;
         ++events_;
         ++all_events_;
         if (buffered_read_eof(event)) ++buffered_eof_;
