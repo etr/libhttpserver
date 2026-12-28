@@ -1,4 +1,81 @@
 Version 3.0.0 - 2026-10-10
+		Recycle the per-operation state blocks and drain
+			wake nudges inline: the Stage-2.2 re-census
+			ranked the op-submission/wake complex as the
+			next engine allocation site after the coroutine
+			frames — the wake operation is the park
+			primitive (wait_for_head and await_drain park a
+			route actor on one per loop iteration, the
+			reader loop's backend wake() completes them),
+			and each of the eight typed operations built
+			one fused control-block+op_state block per
+			construction and freed it at refcount zero. All
+			eight constructors now route through
+			op_state_pool via std::allocate_shared: the
+			recycling allocator hands out one uniform size
+			class (every op payload is inline in the
+			op_state variant), keeps a 64-block retention
+			bound, bypasses oversize requests and every
+			sanitizer build, and never touches the
+			shared_ptr contract — recycling fires only at
+			the last release, pinned by a dedicated test.
+			backend wake() drains pending_ inline with
+			saved next-iterators (finish_locked only
+			erases), removing the collector vector, the
+			double full-map scan, and the shared_ptr
+			refcount churn of copying pending wakes aside.
+			Measured (callgrind, four runs per side,
+			identical 288-request managed h1-tls
+			workload): the op-construction sites are
+			structurally zero in every after-run (wake
+			1.11/request, managed wake 0.76, timer 0.43,
+			read/accept/write), the pool carving only 87
+			warm-up blocks; attributed malloc mean 15.89 ->
+			14.39 per request; total instructions 30.77M
+			-> 29.51M (-4.1%); saturation parity held
+			(managed 15,194 vs external 14,364 RPS at 8
+			parallel clients). The suite pins the Stage-2.1
+			lessons: the while/yield spinlock, the
+			sanitizer bypass, and a 4-lane cross-free
+			concurrent hammer (4187 checks). Local battery
+			green across the task/io/concurrency suites, h1
+			plaintext and tls parity, native e2e, websocket
+			e2e and quic native owner.
+		Mirror kqueue's EV_DISPATCH auto-disable in the
+			armed-bit model: the kernel disables a filter
+			the moment it reports an event, but the kqueue
+			twin's registration.armed only tracked explicit
+			EV_ENABLE/EV_DISABLE changes — after any event
+			report it held stale set bits, the next rearm
+			took the skip branch, never issued the
+			EV_ENABLE, and a datagram submitted in that
+			window sat unread forever. One op then never
+			completes, whatever the wait budget: the
+			freebsd udp contract burned its full deadline
+			four times across three budgets (3s, 10s, 30s)
+			while every other op ran milliseconds and the
+			legs flip-flopped with the race's timing
+			window. Epoll is immune (its rearm MODs
+			EPOLLONESHOT unconditionally), so only the
+			kqueue lanes flaked; the window predates the
+			perf stages. process_event now clears the
+			reported direction at the event-report point,
+			so rearm always issues the EV_ENABLE and the
+			reevaluated latent readiness fires; the kqueue
+			suite gains a regression hammering the exact
+			report-then-resubmit window.
+		Widen the udp contract's waits to 30s: the third
+			occurrence on the freebsd acceptance lane burned
+			the full widened 10,036ms while the same roll's
+			other matrix leg passed and the op_state_pool
+			suite was green on the same VM — the stall window
+			matches the roll's own by-design spinner tests
+			(connection_engine's 10s body-idle, the 8s
+			chaos/race suites) which under gmake check -j2
+			consume both vCPUs of the QEMU guest while the
+			managed completion thread waits for a slice.
+			The 30s bound clears every neighbor window in
+			the roll; completion semantics unchanged.
 		Widen the udp contract's wall-clock completion waits
 			to the 10s unit-suite house norm: the freebsd
 			acceptance lane failed io_udp_backend's

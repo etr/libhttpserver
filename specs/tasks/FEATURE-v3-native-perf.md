@@ -260,3 +260,181 @@ count × contract-risk. Branch synced onto the v3 merge (67f68653).
       fails the contract), ledger comment in the header; local widened runs
       green unloaded (46 ms) and under the spinner recipe (82 ms, 120×
       headroom). New head rolls CI again; merge to v3 when green.
+
+- [x] CI round 2 (PR #386, head 71194654 — the widened udp waits): the
+      full roll green on every gate — native no/yes, linux, macos (no
+      runner cancellation this round), windows, mingw64, darwin, freebsd
+      on BOTH the native lane and the acceptance matrix legs, all twelve
+      fuzz targets, CodeQL, Analyze (cpp), Verify Build, ChangeLog check —
+      and the acceptance `full` job ran its 18 gates green for the first
+      time on this PR (the failing rounds had skipped it behind the
+      matrix). Codacy carries the same `action_required` advisory state
+      PR #383 merged with; `publish`/`Verify` skipped by design. Merged
+      into v3 at 72b11845 on 2026-12-27. Post-merge roll on the merge
+      commit: all four v3-push workflows green — native + the twelve fuzz
+      targets, CodeQL, Verify Build, and package validation on every
+      lane (linux, freebsd direct; mingw64 after its one-occurrence
+      `elapsed < 100ms` PSK drain check — a wine-scheduler tail, one
+      check of 163, passed the same roll's shared leg and both PR
+      rounds, green on the single-job rerun; macos after two
+      runnerless cancellations, the documented recurring infra class,
+      green on the third attempt). Acceptance/ChangeLog workflows do
+      not fire on v3 pushes by design; the PR-head roll already carried
+      their green (round 2, including the acceptance `full` job).
+
+### Stage 2.2: the re-profiled census and the next-ranked site
+
+- [x] Re-census on the pooled engine (2026-12-27, callgrind
+      `--separate-callers=6` via the retained `cg_malloc` rig against the
+      code-identical pooled consumer, same 288-request managed h1-tls
+      workload, zero errors): engine-side malloc ≈ **15.5/request**
+      attributed (the Stage-2.0 unpooled ~29 minus the ~13.5 frames now
+      pooled — the ledgers reconcile). Attribution split engine-vs-harness
+      by caller chain: the consumer handler's own response construction
+      (the `main::{lambda(exchange&)}` stacks) is harness cost, not
+      engine — the Stage-2.0 census had folded it into the strings/fields
+      rank. Ranked ENGINE sites per request:
+      1. outbox complex ~4.0/req (reserve_buffer_locked 3.25 + sink::start
+         0.36 + open 0.30) — contract-pinned
+         (`accepted_replacement_releases_old_capacity_after_copy` +
+         the 1 MB warm-RSS probe), still REJECTED unless the budget
+         model is renegotiated;
+      2. **op-submission/wake complex ~4.6/req — the next-ranked
+         actionable site, fully internal** (wake_operation make_shared
+         1.11 + managed backend wake() 0.76 + pending_-map nodes 0.77 +
+         0.40 + timer_operation 0.43 + completion-enqueue 0.33 + record
+         deque 0.42 + reconcile_locked 0.32);
+      3. parse-side strings/fields ~1.5–2/req engine-side (fields storage
+         vector growth 0.65 + append/find_or_add_key/rebuild_cache) —
+         public-header surface (`http/fields.hpp`), API-sensitive;
+      4. exchange ctor 0.58/req (the per-request response buffer, the
+         census's known 1/req outbox buffer at this flag level);
+      5. spawn/task bookkeeping ~0.8/req (spawn_impl 0.40 +
+         task_frame_base 0.21 + pool fresh carve-outs 0.22 — the pool's
+         own residual, working as designed).
+- [x] Design the op-submission/wake intervention from the source: what
+      wake_operation allocates per wake, whether the dispatch-loop
+      interrupt can be allocation-free (eventfd/generation), whether the
+      pending_ map nodes can be intrusive on op_state, and whether the
+      watchdog timer_operation needs an allocation per rearm.
+      Recon (2026-12-27): the wake op is the PARK PRIMITIVE —
+      `connection_engine::wait_for_head` and `await_drain`
+      (connection_engine_request.cpp) construct one per loop iteration
+      and co_await it; the reader loop's `backend.wake()` completes all
+      pending wake ops, resuming the parked actors through the
+      completions→deliver→executor pipeline. Per park:
+      `make_shared<op_state>` with an EMPTY wake_payload (the node
+      itself is the cost, io_operation.cpp:278); `wake()`'s
+      `std::vector<shared_ptr<op_state>>` collector + `done.reserve`
+      (it gathers because finish_locked mutates pending_ — an
+      erase-during-iterate with saved next-iterators, or a dedicated
+      intrusive wake registry, would remove both the vector AND the
+      O(pending) scan per wake); a pending_ node insert/erase; the
+      completion-enqueue lambda; and the record deque. Design leads
+      ranked by count × risk: (1) wake() collector elimination
+      (0.76/req, internal, no contract change); (2) wake-op op_state
+      reuse — a wake-ops-only freelist or intrusive list on the owner
+      (1.11/req; op_state lifetime is shared_ptr-managed, so this is
+      either a typed freelist with refcount surgery or a park-slot
+      redesign — needs the DR-V3-004 op-kind contract checked first);
+      (3) completions inline-buffer fast path (the census already
+      coalesced the enqueue); (4) timer_operation rearm reuse (0.43/req,
+      watchdog-only); the pending_-map node churn (1.17/req) is the
+      deepest cut and last.
+      Design resolution (2026-12-27): pending_ is an `unordered_map`
+      (erase-during-iterate safe with saved next-iterators —
+      finish_locked never inserts), so slice 1 rewrites wake() to drain
+      inline with no collector vector and one small `done` allocation;
+      slice 2 replaces `make_shared<op_state>` with
+      `std::allocate_shared` over a bounded thread-safe recycling
+      allocator sized for the FUSED control block + op_state — the
+      shared_ptr lifetime contract is untouched (recycling fires only at
+      refcount-0), op_state is one uniform size class (every op payload
+      is inline in the variant; udp's owned bytes stay separate), and it
+      covers ALL SIX op kinds (~2/req). The Stage-2.1 pool lessons apply
+      directly: the while/yield spinlock pattern, the sanitizer bypass,
+      the retention bound against the warm-RSS probe, and a
+      concurrent-hammer regression in the style of task_frame_pool_test.
+- [x] TDD: `test/unit/op_state_pool_test.cpp` — round-trip recycling, all
+      eight op kinds route through the pool, shared_ptr holders gate
+      recycling (the LAST release returns the block), the 64-block
+      retention bound (the first version of the bound test churned
+      sequentially and never built retention — each freed block is popped
+      by the next construction; the corrected test holds all eighty live
+      at once, mirroring the frame-pool suite), oversize bypass, a
+      4-lane × 64-burst cross-free hammer plus end-to-end wake_operation
+      races, and drain: **4187/4187 checks green**.
+- [x] Local battery (clean out-of-tree `/tmp/stage22-bld` build of this
+      branch): op_state_pool, io_operation, io_backend_contract,
+      io_epoll_backend, io_connection_owner, connection_engine,
+      task_frame_pool (the suites of every changed file) all 0 failures;
+      the full engine battery — task_core/cancellation/race/resume/stop/
+      executor, drain_scope, request_lifecycle, worker_pool,
+      fake_io_backend, consumer_v3_concurrency, timed_resume, peer
+      policy, cookie wire, native_http1_parity/e2e/tls_parity,
+      quic_native_owner, native_websocket_e2e.sh — all green. cpplint
+      clean; `git diff --check` clean.
+- [x] Measurement (honest, repeated): the op-construction sites are
+      structurally ZERO in every after-run — wake 1.11/req, managed
+      wake() 0.76, timer 0.43, read 0.18, accept/write — with the pool
+      carving only 87 warm-up blocks (0.3/req) before steady freelist
+      reuse. Census attributed mean over four runs per side:
+      **15.89 → 14.39 mallocs/request** (run spread ±1.16 — the
+      site-level zeroing is the deterministic evidence, the total's
+      noise band overlaps the delta; the same honesty the frame pool's
+      measurement carried). Total instructions 30.77M → 29.51M mean
+      (**−4.1%**, larger than Stage 2.1's −1.8%). RPS parity held at 8
+      parallel clients: managed 15,194 vs external 14,364 summed
+      (1.06×, inside the 0.67–1.09× band; external swung low this run,
+      its known 12k–18k range).
+- [x] CI round 1 (PR #388, head ffd64357): every code gate green on the
+      first pass — native no/yes, linux, windows, mingw64 (the PSK drain
+      check did not recur), all twelve fuzz targets, CodeQL, Verify
+      Build, ChangeLog check; package validation linux/freebsd/mingw64
+      green. Three non-verdicts: the recurring macos no-runner
+      cancellation AND the acceptance darwin lane cancelled the same way
+      (both need macOS runners — the pool was dry); and the freebsd
+      acceptance lane failed io_udp_backend's
+      native_message_metadata_and_lifecycle AGAIN — occurrence three of
+      the documented starvation class, this time burning the full
+      WIDENED 10,036 ms on the tls-yes leg while the tls-no leg passed
+      and the same roll's op_state_pool suite was green on the same VM
+      (the change exonerated by the roll's own evidence). The stall
+      window matches the roll's by-design spinners under `gmake check
+      -j2` on the 2-vCPU QEMU guest (connection_engine's 10s body-idle,
+      the 8s chaos/race suites consume both vCPUs while the managed
+      completion thread waits for a slice) — the three-occurrence bar is
+      met and the repair widens both udp contract waits to 30s, clearing
+      every neighbor window in the roll; local widened run green (44ms
+      native twin). Round 2 (head 7c5e3ca6): every other lane green
+      (darwin and macos included — the runner drought cleared; mingw64
+      clean again), the freebsd rerun burned the FULL 30,035.8ms — the
+      widening strategy is dead: the stall is a lost wake, not
+      starvation. Root cause found in the source: the kqueue twin
+      registers datagram filters EV_ADD|EV_DISPATCH, and the kernel
+      AUTO-DISABLES a filter the moment it reports an event — but
+      `registration.armed` only tracked explicit EV_ENABLE/EV_DISABLE
+      changes, so after any event report it held stale set bits; the
+      next rearm then took rearm_locked's skip branch (`mask on, armed
+      on`), never issued the EV_ENABLE, and a datagram submitted in
+      that window sat unread forever — one op never completes, whatever
+      the budget (occurrences 1-4 all match: one full-budget wait, every
+      other op fast, legs flip-flopping with the race's timing window).
+      Epoll is immune (its rearm MODs EPOLLONESHOT unconditionally),
+      which is why every Linux roll was green and only the kqueue lanes
+      flaked; the bug PRE-DATES the perf stages (the state model has
+      carried the window since the kqueue twin's introduction — the
+      Stage-1/2 timing shifts merely widened its exposure). Fix:
+      process_event mirrors the kernel — record.armed clears the
+      reported direction at the event-report point, so the next rearm
+      issues the EV_ENABLE and EV_DISPATCH's reevaluated latent
+      readiness fires. Regression:
+      `datagram_rearm_survives_report_then_resubmit` in the kqueue
+      suite hammers the exact window (64 rounds of receive-resubmitted-
+      immediately-after-the-previous-completion racing the loop's
+      post-report reconcile; one lost datagram fails a 5s wait). The 30s
+      udp budgets STAY: independent of the lost wake, the scheduling
+      tail on the 2-vCPU VM under -j2 spinner neighbors is real
+      (the roll's own by-design durations reach 10s), and 30s clears
+      every neighbor window with 3x headroom. New head rolls CI again;
+      merge to v3 when green.

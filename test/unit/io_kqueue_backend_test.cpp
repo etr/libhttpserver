@@ -19,6 +19,7 @@
 #include <httpserver/exchange.hpp>
 #include <httpserver/server/server.hpp>
 #include <httpserver/detail/io_kqueue_backend.hpp>
+#include "./io_udp_backend_contract.hpp"
 #include <httpserver/detail/io_managed_backend.hpp>
 #include "./io_backend_contract.hpp"
 
@@ -1037,6 +1038,71 @@ LT_BEGIN_AUTO_TEST(kqueue_suite, interrupted_control_batch_is_not_blindly_replay
     }
     LT_CHECK(!rig.backend.ready().ok());
 LT_END_AUTO_TEST(interrupted_control_batch_is_not_blindly_replayed)
+
+LT_BEGIN_AUTO_TEST(kqueue_suite, datagram_rearm_survives_report_then_resubmit)
+    // The EV_DISPATCH desync: the kernel auto-disables a filter the moment
+    // an event is reported, and record.armed used to keep its stale set
+    // bits — the next rearm then skipped the EV_ENABLE and a datagram
+    // submitted in that window sat unread forever (the freebsd udp
+    // contract's four-occurrence lost-wake). This hammers the exact
+    // window: each receive is submitted immediately after the previous
+    // completion, racing the loop's post-report reconcile, so a stale
+    // armed bit drops one datagram and the wait fails.
+    httpserver::manual_executor ex;
+    hd::io_connection_owner owner(ex);
+    hd::io_kqueue_backend backend;
+    auto receiver = io_udp_contract::udp_socket(), sender = io_udp_contract::udp_socket();
+    LT_CHECK(receiver != pollsys::k_invalid_socket);
+    LT_CHECK(sender != pollsys::k_invalid_socket);
+    // The send targets the RECEIVER's bound address — endpoint(sender)
+    // would address the datagram back to the sender's own buffer and the
+    // receive would (correctly) never complete.
+    const auto peer = io_udp_contract::endpoint(receiver);
+    backend.adopt_datagram(1, sender);
+    backend.adopt_datagram(2, receiver);
+    const std::byte payload[]{std::byte{7}};
+    auto wait = [&](const std::shared_ptr<hd::op_state>& state) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!state->applied() && std::chrono::steady_clock::now() < deadline) {
+            ex.run_pending();
+            std::this_thread::yield();
+        }
+        return state->applied();
+    };
+    for (int i = 0; i < 64; ++i) {
+        hd::udp_receive_operation receive(owner, 2, 1);
+        receive.submit(backend);
+        hd::udp_send_operation send(owner, 1, payload, peer);
+        send.submit(backend);
+        if (!wait(receive.state()) || !wait(send.state())) {
+            // Decompose the stall for the platform lanes: which op is
+            // stuck, with what result, and whether the driver loop is
+            // still cycling (iterations advancing = alive-but-unwoken,
+            // frozen = dead loop).
+            const auto before = backend.poll_iterations();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            const auto receive_result = receive.state()->applied()
+                ? receive.state()->stored_result() : hd::io_result{};
+            const auto send_result = send.state()->applied()
+                ? send.state()->stored_result() : hd::io_result{};
+            std::cout << "datagram_rearm stall at round " << i
+                      << ": receive applied=" << receive.state()->applied()
+                      << " code=" << static_cast<int>(receive_result.code)
+                      << " transferred=" << receive_result.transferred
+                      << "; send applied=" << send.state()->applied()
+                      << " code=" << static_cast<int>(send_result.code)
+                      << " transferred=" << send_result.transferred
+                      << "; pending=" << backend.pending_count()
+                      << "; iterations " << before << "->"
+                      << backend.poll_iterations() << std::endl;
+            LT_CHECK(false);
+            break;
+        }
+        LT_CHECK_EQ(receive.state()->stored_result().transferred, std::size_t{1});
+    }
+    backend.close();
+    ex.run_pending();
+LT_END_AUTO_TEST(datagram_rearm_survives_report_then_resubmit)
 
 LT_BEGIN_AUTO_TEST_ENV()
     AUTORUN_TESTS()

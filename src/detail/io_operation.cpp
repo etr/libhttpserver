@@ -31,6 +31,8 @@
 #include <memory>
 #include <utility>
 
+#include "httpserver/detail/op_state_pool.hpp"
+
 namespace httpserver {
 namespace detail {
 
@@ -233,23 +235,23 @@ auto op_handle::operator co_await() -> op_awaiter {
 // cpplint cannot track this constructor's nested qualifiers or braced initializers.
 // NOLINTBEGIN(whitespace/indent_namespace)
 accept_operation::accept_operation(io_connection_owner& owner, std::uint64_t connection)
-    : op_handle(std::make_shared<op_state>(io_op_kind::accept, &owner, connection, op_payload{accept_payload{}})) {}
+    : op_handle(detail::allocate_op_state(io_op_kind::accept, &owner, connection, op_payload{accept_payload{}})) {}
 // NOLINTEND
 
 // cpplint cannot track this constructor's nested qualifiers or braced initializers.
 // NOLINTBEGIN(whitespace/indent_namespace)
 read_operation::read_operation(io_connection_owner& owner, std::uint64_t connection, std::span<std::byte> buffer, std::chrono::steady_clock::time_point deadline)
-    : op_handle(std::make_shared<op_state>(io_op_kind::read, &owner, connection, op_payload{read_payload{buffer, deadline}})) {}
+    : op_handle(detail::allocate_op_state(io_op_kind::read, &owner, connection, op_payload{read_payload{buffer, deadline}})) {}
 // NOLINTEND
 
 // cpplint cannot track this constructor's nested qualifiers or braced initializers.
 // NOLINTBEGIN(whitespace/indent_namespace)
 write_operation::write_operation(io_connection_owner& owner, std::uint64_t connection, std::span<const std::byte> bytes, std::chrono::steady_clock::time_point deadline)
-    : op_handle(std::make_shared<op_state>(io_op_kind::write, &owner, connection, op_payload{write_payload{bytes, deadline}})) {}
+    : op_handle(detail::allocate_op_state(io_op_kind::write, &owner, connection, op_payload{write_payload{bytes, deadline}})) {}
 // NOLINTEND
 
 udp_receive_operation::udp_receive_operation(io_connection_owner& owner, std::uint64_t socket, std::size_t capacity)
-    : op_handle(std::make_shared<op_state>(io_op_kind::udp_receive, &owner, socket, make_payload(capacity))) {}
+    : op_handle(detail::allocate_op_state(io_op_kind::udp_receive, &owner, socket, make_payload(capacity))) {}
 
 auto udp_receive_operation::make_payload(std::size_t capacity) -> op_payload {
     auto packet = std::make_shared<io_datagram>();
@@ -259,7 +261,7 @@ auto udp_receive_operation::make_payload(std::size_t capacity) -> op_payload {
 }
 
 udp_send_operation::udp_send_operation(io_connection_owner& owner, std::uint64_t socket, std::span<const std::byte> bytes, datagram_endpoint peer)
-    : op_handle(std::make_shared<op_state>(io_op_kind::udp_send, &owner, socket, make_payload(bytes, peer))) {}
+    : op_handle(detail::allocate_op_state(io_op_kind::udp_send, &owner, socket, make_payload(bytes, peer))) {}
 
 auto udp_send_operation::make_payload(std::span<const std::byte> bytes, datagram_endpoint peer) -> op_payload {
     auto packet = std::make_shared<io_datagram>();
@@ -272,15 +274,15 @@ auto udp_send_operation::make_payload(std::span<const std::byte> bytes, datagram
 // cpplint cannot track this constructor's nested qualifiers or braced initializers.
 // NOLINTBEGIN(whitespace/indent_namespace)
 timer_operation::timer_operation(io_connection_owner& owner, std::uint64_t connection, std::chrono::steady_clock::time_point deadline)
-    : op_handle(std::make_shared<op_state>(io_op_kind::timer, &owner, connection, op_payload{timer_payload{deadline}})) {}
+    : op_handle(detail::allocate_op_state(io_op_kind::timer, &owner, connection, op_payload{timer_payload{deadline}})) {}
 // NOLINTEND
 
-wake_operation::wake_operation(io_connection_owner& owner, std::uint64_t connection) : op_handle(std::make_shared<op_state>(io_op_kind::wake, &owner, connection, op_payload{wake_payload{}})) {}
+wake_operation::wake_operation(io_connection_owner& owner, std::uint64_t connection) : op_handle(detail::allocate_op_state(io_op_kind::wake, &owner, connection, op_payload{wake_payload{}})) {}
 
 // cpplint cannot track this constructor's nested qualifiers or braced initializers.
 // NOLINTBEGIN(whitespace/indent_namespace)
 cancel_operation::cancel_operation(io_connection_owner& owner, std::uint64_t connection, const op_handle& target)
-    : op_handle(std::make_shared<op_state>(io_op_kind::cancel, &owner, connection, op_payload{cancel_payload{target.state_}})) {}
+    : op_handle(detail::allocate_op_state(io_op_kind::cancel, &owner, connection, op_payload{cancel_payload{target.state_}})) {}
 // NOLINTEND
 
 }  // namespace httpserver::detail
