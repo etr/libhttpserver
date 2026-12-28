@@ -1054,7 +1054,10 @@ LT_BEGIN_AUTO_TEST(kqueue_suite, datagram_rearm_survives_report_then_resubmit)
     auto receiver = io_udp_contract::udp_socket(), sender = io_udp_contract::udp_socket();
     LT_CHECK(receiver != pollsys::k_invalid_socket);
     LT_CHECK(sender != pollsys::k_invalid_socket);
-    const auto peer = io_udp_contract::endpoint(sender);
+    // The send targets the RECEIVER's bound address — endpoint(sender)
+    // would address the datagram back to the sender's own buffer and the
+    // receive would (correctly) never complete.
+    const auto peer = io_udp_contract::endpoint(receiver);
     backend.adopt_datagram(1, sender);
     backend.adopt_datagram(2, receiver);
     const std::byte payload[]{std::byte{7}};
