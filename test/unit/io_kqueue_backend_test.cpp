@@ -1071,9 +1071,30 @@ LT_BEGIN_AUTO_TEST(kqueue_suite, datagram_rearm_survives_report_then_resubmit)
         receive.submit(backend);
         hd::udp_send_operation send(owner, 1, payload, peer);
         send.submit(backend);
-        LT_CHECK(wait(receive.state()));
-        LT_CHECK(wait(send.state()));
-        if (!receive.state()->applied()) break;
+        if (!wait(receive.state()) || !wait(send.state())) {
+            // Decompose the stall for the platform lanes: which op is
+            // stuck, with what result, and whether the driver loop is
+            // still cycling (iterations advancing = alive-but-unwoken,
+            // frozen = dead loop).
+            const auto before = backend.poll_iterations();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            const auto receive_result = receive.state()->applied()
+                ? receive.state()->stored_result() : hd::io_result{};
+            const auto send_result = send.state()->applied()
+                ? send.state()->stored_result() : hd::io_result{};
+            std::cout << "datagram_rearm stall at round " << i
+                      << ": receive applied=" << receive.state()->applied()
+                      << " code=" << static_cast<int>(receive_result.code)
+                      << " transferred=" << receive_result.transferred
+                      << "; send applied=" << send.state()->applied()
+                      << " code=" << static_cast<int>(send_result.code)
+                      << " transferred=" << send_result.transferred
+                      << "; pending=" << backend.pending_count()
+                      << "; iterations " << before << "->"
+                      << backend.poll_iterations() << std::endl;
+            LT_CHECK(false);
+            break;
+        }
         LT_CHECK_EQ(receive.state()->stored_result().transferred, std::size_t{1});
     }
     backend.close();
