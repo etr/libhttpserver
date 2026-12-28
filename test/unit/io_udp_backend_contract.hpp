@@ -2,6 +2,7 @@
 #ifndef TEST_UNIT_IO_UDP_BACKEND_CONTRACT_HPP_
 #define TEST_UNIT_IO_UDP_BACKEND_CONTRACT_HPP_
 #include <chrono>
+#include <iostream>
 #include <thread>
 #include <vector>
 #include <memory>
@@ -107,11 +108,25 @@ bool udp_contract(int family = AF_INET) {
         // Same 30s bound as the wildcard contract above: the managed
         // dispatch thread must be scheduled to complete an op, and the
         // acceptance VM lanes can starve it for a whole -j2 neighbor's
-        // runtime.
+        // runtime. On expiry, decompose the stall for the platform lanes:
+        // five occurrences burned full budgets on the freebsd acceptance
+        // VM while every other op ran milliseconds, and no decomposition
+        // has ever been captured there.
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         while (!state->applied() && std::chrono::steady_clock::now() < deadline) {
             ex.run_pending();
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (!state->applied()) {
+            const auto before = backend.poll_iterations();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            std::cout << "udp contract stall: kind="
+                      << static_cast<int>(state->kind())
+                      << " connection=" << state->connection()
+                      << " sequence=" << state->sequence()
+                      << "; pending=" << backend.pending_count()
+                      << "; iterations " << before << "->"
+                      << backend.poll_iterations() << std::endl;
         }
         return state->applied();
     };
